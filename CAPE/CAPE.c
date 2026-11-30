@@ -1011,9 +1011,11 @@ static BOOL DetectPagedPEImage(PVOID AllocationBase, ULONG OldProtect, PSIZE_T O
 	MEMORY_BASIC_INFORMATION BaseMemInfo, MemInfo;
 	PIMAGE_NT_HEADERS pNtHeader;
 	SIZE_T PageSize, AlignedImageSize, CommittedSpan = 0, TotalSpan = 0;
-	ULONG_PTR ImageStart, ImageEnd, Current;
+	ULONG_PTR ImageStart, ImageEnd, Current, ExecEnd = 0;
 	BOOL HasInaccessible = ((OldProtect & (PAGE_NOACCESS | PAGE_GUARD)) != 0);
+	BOOL HasExecAtPage1 = FALSE;
 	BOOL HasDataAfterCode = FALSE;
+	BOOL HasNonZeroDataAfterCode = FALSE;
 
 	if (!AllocationBase || !OutAlignedImageSize || !OutHeaderless)
 		return FALSE;
@@ -1092,14 +1094,35 @@ static BOOL DetectPagedPEImage(PVOID AllocationBase, ULONG OldProtect, PSIZE_T O
 			CommittedSpan += RegionEnd - Current;
 			if (RegionEnd > ImageStart + PageSize && ((MemInfo.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 || !(MemInfo.Protect & 0xFF)))
 				HasInaccessible = TRUE;
+			if (Current >= ImageStart + PageSize && (MemInfo.Protect & EXECUTABLE_FLAGS) && !(MemInfo.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+			{
+				if (Current == ImageStart + PageSize && ScanForNonZero((PVOID)Current, RegionEnd - Current))
+				{
+					HasExecAtPage1 = TRUE;
+					ExecEnd = RegionEnd;
+				}
+				else if (HasExecAtPage1 && Current == ExecEnd)
+				{
+					ExecEnd = RegionEnd;
+				}
+			}
 			if (RegionEnd > ImageStart + 2 * PageSize && !(MemInfo.Protect & (EXECUTABLE_FLAGS | PAGE_NOACCESS | PAGE_GUARD)) &&
 				(MemInfo.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY)))
+			{
 				HasDataAfterCode = TRUE;
+				if (HasExecAtPage1 && Current >= ExecEnd && !HasNonZeroDataAfterCode &&
+					ScanForNonZero((PVOID)Current, RegionEnd - Current))
+					HasNonZeroDataAfterCode = TRUE;
+			}
 		}
 		Current = RegionEnd;
 	}
 
-	if (TotalSpan >= 4 * PageSize && TotalSpan <= SHADOW_IMAGE_MAX_SIZE && CommittedSpan >= 4 * PageSize && HasInaccessible && HasDataAfterCode)
+	// Match either paged (PAGE_NOACCESS/PAGE_GUARD) headerless PEs or non-VEH headerless
+	// manual-mapped PEs: zeroed/reserved page 0, non-zero executable code starting at page 1
+	// (RVA 0x1000), followed by non-zero read-only/read-write data sections.
+	if (TotalSpan >= 4 * PageSize && TotalSpan <= SHADOW_IMAGE_MAX_SIZE && CommittedSpan >= 4 * PageSize &&
+		((HasInaccessible && HasDataAfterCode) || (HasExecAtPage1 && HasNonZeroDataAfterCode)))
 	{
 		*OutAlignedImageSize = (TotalSpan + PageSize - 1) & ~(PageSize - 1);
 		*OutHeaderless = TRUE;
@@ -1287,12 +1310,19 @@ static void SynthesizeHeaderlessPagedPE(PTRACKEDREGION TrackedRegion)
 		if (!(TrackedRegion->ShadowPageBitmap[p] & SHADOW_PAGE_EXEC))
 		{
 			if (VirtualQuery((PUCHAR)TrackedRegion->AllocationBase + (p * PageSize), &MemInfo, sizeof(MemInfo)) &&
-				MemInfo.State == MEM_COMMIT && !(MemInfo.Protect & (EXECUTABLE_FLAGS | PAGE_NOACCESS | PAGE_GUARD)))
+				MemInfo.State == MEM_COMMIT)
 			{
-				if (MemInfo.Protect & PAGE_READONLY)
-					Chars = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ;
-				else if (MemInfo.Protect & (PAGE_READWRITE | PAGE_WRITECOPY))
-					Chars = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE;
+				if (MemInfo.Protect & EXECUTABLE_FLAGS)
+					Chars = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ;
+				else if (!(MemInfo.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+				{
+					if (MemInfo.Protect & PAGE_READONLY)
+						Chars = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ;
+					else if (MemInfo.Protect & (PAGE_READWRITE | PAGE_WRITECOPY))
+						Chars = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE;
+				}
+				else if (SecCount > 0)
+					Chars = pSecs[SecCount - 1].Characteristics;
 			}
 			else if (SecCount > 0)
 			{
@@ -1322,11 +1352,14 @@ static void SynthesizeHeaderlessPagedPE(PTRACKEDREGION TrackedRegion)
 			EntryPointRva = (DWORD)(p * PageSize);
 	}
 
-	if (TrackedRegion->FirstExecAddr &&
-		(ULONG_PTR)TrackedRegion->FirstExecAddr >= (ULONG_PTR)TrackedRegion->AllocationBase + PageSize &&
-		(ULONG_PTR)TrackedRegion->FirstExecAddr < (ULONG_PTR)TrackedRegion->AllocationBase + TrackedRegion->ShadowImageSize)
 	{
-		EntryPointRva = (DWORD)((ULONG_PTR)TrackedRegion->FirstExecAddr - (ULONG_PTR)TrackedRegion->AllocationBase);
+		PVOID ExecAddr = TrackedRegion->FirstExecAddr ? TrackedRegion->FirstExecAddr : TrackedRegion->Caller;
+		if (ExecAddr &&
+			(ULONG_PTR)ExecAddr >= (ULONG_PTR)TrackedRegion->AllocationBase + PageSize &&
+			(ULONG_PTR)ExecAddr < (ULONG_PTR)TrackedRegion->AllocationBase + TrackedRegion->ShadowImageSize)
+		{
+			EntryPointRva = (DWORD)((ULONG_PTR)ExecAddr - (ULONG_PTR)TrackedRegion->AllocationBase);
+		}
 	}
 
 	pNt->FileHeader.NumberOfSections = SecCount;
@@ -1899,6 +1932,11 @@ void ProcessTrackedRegion(PTRACKEDREGION TrackedRegion)
 	}
 
 	if (IsPagedPERegion(TrackedRegion))
+		return;
+
+	if (g_config.unpacker && !TrackedRegion->PagesDumped && TrackedRegion->Caller &&
+		IsAddressExecutable(TrackedRegion->Caller) &&
+		HarvestPagedPEPages(TrackedRegion, TrackedRegion->Caller, 0, PAGE_EXECUTE_READ, 0))
 		return;
 
 	if (!TrackedRegion->CanDump && !TrackedRegion->Caller && g_terminate_event_handle)

@@ -111,72 +111,102 @@ void ProcessAccessHelp::closeProcessHandle()
 
 bool ProcessAccessHelp::readMemoryPartlyFromProcess(DWORD_PTR address, SIZE_T size, LPVOID dataBuffer)
 {
-	DWORD_PTR addressPart = 0;
-	DWORD_PTR readBytes = 0;
-	DWORD_PTR bytesToRead = 0;
+	DWORD_PTR addressPart = address;
+	SIZE_T readBytes = 0;
+	SIZE_T bytesToRead = 0;
+	SIZE_T pageSize = 0x1000;
 	MEMORY_BASIC_INFORMATION memBasic = {0};
+	SYSTEM_INFO sysInfo = {0};
 	bool returnValue = false;
 
-	if (!hProcess)
+	if (!hProcess || !dataBuffer)
 	{
 #ifdef DEBUG_COMMENTS
-		DebugOutput("readMemoryPartlyFromProcess: hProcess == NULL");
+		DebugOutput("readMemoryPartlyFromProcess: hProcess or dataBuffer == NULL");
 #endif
-		return returnValue;
+		return false;
 	}
 
-	if (!readMemoryFromProcess(address, size, dataBuffer))
+	if (!size)
 	{
-		addressPart = address;
+		return true;
+	}
 
-		do 
+	GetSystemInfo(&sysInfo);
+	if (sysInfo.dwPageSize)
+	{
+		pageSize = (SIZE_T)sysInfo.dwPageSize;
+	}
+
+	// Never call readMemoryFromProcess() here: its VirtualProtectEx(..., PAGE_READWRITE)
+	// fallback mutates live PAGE_NOACCESS / PAGE_GUARD protections and races active VEH
+	// and re-encryption sweeper threads. Pre-check via VirtualQueryEx so PAGE_GUARD PTEs
+	// are never touched or disarmed, then read directly with ReadProcessMemory.
+	do
+	{
+		if (!VirtualQueryEx(ProcessAccessHelp::hProcess, (LPCVOID)addressPart, &memBasic, sizeof(memBasic)) || !memBasic.RegionSize)
 		{
-			if (!VirtualQueryEx(ProcessAccessHelp::hProcess,(LPCVOID)addressPart,&memBasic,sizeof(memBasic)) || !memBasic.RegionSize)
-			{
 #ifdef DEBUG_COMMENTS
-				DebugOutput("readMemoryPartlyFromProcess: Error VirtualQueryEx %X %X err: %u", addressPart,size, GetLastError());
+			DebugOutput("readMemoryPartlyFromProcess: Error VirtualQueryEx %X %X err: %u", addressPart, size, GetLastError());
 #endif
-				break;
-			}
+			break;
+		}
 
-			DWORD_PTR regionBase = (DWORD_PTR)memBasic.BaseAddress;
-			SIZE_T regionOffset = (addressPart > regionBase) ? (SIZE_T)(addressPart - regionBase) : 0;
-			if (regionOffset >= memBasic.RegionSize)
-				break;
+		DWORD_PTR regionBase = (DWORD_PTR)memBasic.BaseAddress;
+		SIZE_T regionOffset = (addressPart > regionBase) ? (SIZE_T)(addressPart - regionBase) : 0;
+		if (regionOffset >= memBasic.RegionSize)
+			break;
 
-			bytesToRead = memBasic.RegionSize - regionOffset;
+		bytesToRead = memBasic.RegionSize - regionOffset;
+		if (bytesToRead > size - readBytes)
+		{
+			bytesToRead = size - readBytes;
+		}
+		if (!bytesToRead)
+			break;
 
-			if ( (readBytes+bytesToRead) > size)
+		PBYTE dest = (PBYTE)dataBuffer + readBytes;
+		if (memBasic.State == MEM_COMMIT && (memBasic.Protect & 0xFF) && !(memBasic.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+		{
+			SIZE_T lpNumberOfBytesRead = 0;
+			if (!ReadProcessMemory(hProcess, (LPCVOID)addressPart, dest, bytesToRead, &lpNumberOfBytesRead) || lpNumberOfBytesRead != bytesToRead)
 			{
-				bytesToRead = size - readBytes;
-			}
-
-			if (memBasic.State == MEM_COMMIT && !(memBasic.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-			{
-				if (!readMemoryFromProcess(addressPart, bytesToRead, (LPVOID)((DWORD_PTR)dataBuffer + readBytes)))
+				// Fall back to page-granular reads so a single page swept to PAGE_NOACCESS mid-read
+				// does not zero neighboring readable pages in the same allocation span.
+				SIZE_T subOffset = 0;
+				while (subOffset < bytesToRead)
 				{
-					ZeroMemory((LPVOID)((DWORD_PTR)dataBuffer + readBytes), bytesToRead);
+					DWORD_PTR subAddr = addressPart + subOffset;
+					SIZE_T pageRem = pageSize - (SIZE_T)(subAddr & (pageSize - 1));
+					SIZE_T chunkLen = (pageRem < (bytesToRead - subOffset)) ? pageRem : (bytesToRead - subOffset);
+					MEMORY_BASIC_INFORMATION pageMbi = {0};
+					SIZE_T chunkRead = 0;
+
+					if (!VirtualQueryEx(ProcessAccessHelp::hProcess, (LPCVOID)subAddr, &pageMbi, sizeof(pageMbi)) ||
+						pageMbi.State != MEM_COMMIT || !(pageMbi.Protect & 0xFF) ||
+						(pageMbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) ||
+						!ReadProcessMemory(hProcess, (LPCVOID)subAddr, dest + subOffset, chunkLen, &chunkRead) ||
+						chunkRead != chunkLen)
+					{
+						ZeroMemory(dest + subOffset, chunkLen);
+					}
+					subOffset += chunkLen;
 				}
 			}
-			else
-			{
-				ZeroMemory((LPVOID)((DWORD_PTR)dataBuffer + readBytes),bytesToRead);
-			}
-
-
-			readBytes += bytesToRead;
-
-			addressPart += bytesToRead;
-
-		} while (readBytes < size);
-
-		if (readBytes == size)
-		{
-			returnValue = true;
 		}
-		
-	}
-	else
+		else
+		{
+			ZeroMemory(dest, bytesToRead);
+		}
+
+		readBytes += bytesToRead;
+		if (addressPart + bytesToRead < addressPart)
+			break;
+		addressPart += bytesToRead;
+
+	} while (readBytes < size);
+
+	if (readBytes == size)
 	{
 		returnValue = true;
 	}
