@@ -64,6 +64,10 @@ FRAMEWORK_INSTALLERS = {
     "Framework_4.8.0": {
         "url": "https://go.microsoft.com/fwlink/?linkid=2088631",
         "method": "WixPayload"
+    },
+    "Framework_4.8.1": {
+        "url": "https://download.microsoft.com/download/4/b/2/4b21528a-8944-4a9e-b9d4-6474125e540c/NDP481-x86-x64-AllOS-ENU.exe",
+        "method": "WixPayload"
     }
 }
 

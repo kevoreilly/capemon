@@ -152,7 +152,7 @@ foreach ($target in $targets) {
     }
 
     # Step 3: Extract Method Signature (Arguments & Types)
-    $sigQuery = "x $moduleName!*CEEInfo::*${targetMethod}*"
+    $sigQuery = "x $moduleName!*CEEInfo::${targetMethod}"
     $sigArguments = @("-z", "`"$($target.FullName)`"", "-y", "`"$symPath`"", "-c", "`"$sigQuery; q`"")
     
     $pinfo.Arguments = $sigArguments -join " "
@@ -163,11 +163,9 @@ foreach ($target in $targets) {
     $methodSig = "Unknown"
     $sigLines = $sigOutput -split "`r?`n"
     foreach ($line in $sigLines) {
-        if ($line -match "(.*::$targetMethod.*)") {
-            if ($line -match "\(([^)]*)\)") {
-                $methodSig = "($($Matches[1]))"
-                break
-            }
+        if ($line -match "::${targetMethod}\(([^)]*)\)") {
+            $methodSig = "($($Matches[1]))"
+            break
         }
     }
 
