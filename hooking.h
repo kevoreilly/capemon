@@ -187,6 +187,7 @@ void leave_hooking(void);
 BOOL is_thread_hooking(DWORD tid);
 int called_by_hook(void);
 int already_hooked(void);
+void init_transparent_hooks_range(void);
 int addr_in_our_dll_range(void *unused, ULONG_PTR addr);
 void get_lasterrors(lasterror_t *errors);
 void set_lasterrors(lasterror_t *errors);

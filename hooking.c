@@ -209,14 +209,62 @@ int add_hook_exclusion(const char *apiname)
 	return 0;
 }
 
-extern void start_transparent_hooks();
-extern void end_transparent_hooks();
+static ULONG_PTR g_transparent_hooks_start;
+static ULONG_PTR g_transparent_hooks_end;
+
+void init_transparent_hooks_range(void)
+{
+	PIMAGE_DOS_HEADER dos;
+	PIMAGE_NT_HEADERS nt;
+	PIMAGE_SECTION_HEADER sec;
+	ULONG_PTR sec_offset;
+	ULONG_PTR sec_bytes;
+	WORD i;
+
+	g_transparent_hooks_start = 0;
+	g_transparent_hooks_end = 0;
+
+	if (!g_our_dll_base || g_our_dll_size < sizeof(IMAGE_DOS_HEADER) + sizeof(IMAGE_NT_HEADERS))
+		return;
+
+	dos = (PIMAGE_DOS_HEADER)g_our_dll_base;
+	if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+		return;
+	if (dos->e_lfanew <= 0 || (ULONG_PTR)dos->e_lfanew > g_our_dll_size - sizeof(IMAGE_NT_HEADERS))
+		return;
+
+	nt = (PIMAGE_NT_HEADERS)(g_our_dll_base + dos->e_lfanew);
+	if (nt->Signature != IMAGE_NT_SIGNATURE)
+		return;
+
+	sec_offset = (ULONG_PTR)dos->e_lfanew + FIELD_OFFSET(IMAGE_NT_HEADERS, OptionalHeader) + nt->FileHeader.SizeOfOptionalHeader;
+	sec_bytes = (ULONG_PTR)nt->FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
+	if (sec_offset > g_our_dll_size || sec_bytes > g_our_dll_size - sec_offset)
+		return;
+
+	sec = (PIMAGE_SECTION_HEADER)(g_our_dll_base + sec_offset);
+	for (i = 0; i < nt->FileHeader.NumberOfSections; i++, sec++) {
+		if (memcmp(sec->Name, ".trhook", 7) == 0 && sec->Name[7] == '\0') {
+			DWORD size = sec->Misc.VirtualSize ? sec->Misc.VirtualSize : sec->SizeOfRawData;
+			if (sec->VirtualAddress && size &&
+			    sec->VirtualAddress < g_our_dll_size &&
+			    size <= g_our_dll_size - sec->VirtualAddress) {
+				g_transparent_hooks_start = g_our_dll_base + sec->VirtualAddress;
+				g_transparent_hooks_end = g_transparent_hooks_start + size;
+			}
+			return;
+		}
+	}
+}
 
 int addr_in_our_dll_range(void *unused, ULONG_PTR addr)
 {
-	if (addr >= g_our_dll_base && addr < (g_our_dll_base + g_our_dll_size))
-		if (addr < (ULONG_PTR)&start_transparent_hooks || addr >= (ULONG_PTR)&end_transparent_hooks)
-			return 1;
+	if (addr >= g_our_dll_base && addr < (g_our_dll_base + g_our_dll_size)) {
+		if (g_transparent_hooks_start &&
+		    addr >= g_transparent_hooks_start && addr < g_transparent_hooks_end)
+			return 0;
+		return 1;
+	}
 	return 0;
 }
 
