@@ -426,18 +426,13 @@ int WINAPI enter_hook(hook_t *h, ULONG_PTR sp, ULONG_PTR ebp_or_rip)
 
 			if (g_config.api_rate_cap) {
 				FILETIME ft;
-				ULARGE_INTEGER now;
-				DWORD now_ms;
 				unsigned int rate_counter;
 
 				if (Old_GetSystemTimeAsFileTime)
 					Old_GetSystemTimeAsFileTime(&ft);
 				else
 					GetSystemTimeAsFileTime(&ft);
-				now.LowPart = ft.dwLowDateTime;
-				now.HighPart = ft.dwHighDateTime;
-				now_ms = (DWORD)(now.QuadPart / 10000);
-				if (now_ms - h->hook_timer < HOOK_TIME_SAMPLE) {
+				if (ft.dwLowDateTime - h->hook_timer < HOOK_TIME_SAMPLE) {
 					rate_counter = (unsigned int)InterlockedIncrement((volatile LONG *)&h->rate_counter);
 					if (rate_counter > HOOK_RATE_LIMIT / g_config.api_rate_cap) {
 						DebugOutput("api-rate-cap: %s hook disabled due to rate\n", h->funcname);
@@ -448,7 +443,7 @@ int WINAPI enter_hook(hook_t *h, ULONG_PTR sp, ULONG_PTR ebp_or_rip)
 				}
 				else {
 					InterlockedExchange((volatile LONG *)&h->rate_counter, 0);
-					h->hook_timer = now_ms;
+					h->hook_timer = ft.dwLowDateTime;
 				}
 			}
 		}
