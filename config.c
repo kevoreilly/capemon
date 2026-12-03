@@ -56,6 +56,8 @@ extern BOOL is_64bit_os;
 extern DWORD ExportAddress;
 extern SIZE_T DumpSize;
 
+static BOOLEAN api_rate_cap_set;
+
 void parse_config_line(char* line)
 {
 	unsigned int i;
@@ -1342,13 +1344,17 @@ void parse_config_line(char* line)
 			g_config.pdf = value[0] == '1';
 			if (g_config.pdf && g_config.first_process) {
 				DebugOutput("PDF (Adobe) settings enabled.\n");
-				g_config.api_rate_cap = 2;
+				if (!api_rate_cap_set)
+					g_config.api_rate_cap = 2;
 			}
 		}
 		else if (!stricmp(key, "api-rate-cap")) {
 			g_config.api_rate_cap = (unsigned int)strtoul(value, NULL, 10);
+			api_rate_cap_set = TRUE;
 			if (g_config.api_rate_cap)
 				DebugOutput("API rate cap set to %d.\n", g_config.api_rate_cap);
+			else
+				DebugOutput("API rate cap disabled.\n");
 		}
 		else if (!stricmp(key, "api-cap")) {
 			g_config.api_cap = (unsigned int)strtoul(value, NULL, 10);
@@ -1577,6 +1583,7 @@ void read_config(void)
 	g_config.unpacker = 1;
 	g_config.api_cap = 5000;
 	g_config.api_rate_cap = 1;
+	api_rate_cap_set = FALSE;
 	g_config.yarascan = 1;
 	g_config.yara_timeout = 1;
 	g_config.loaderlock_scans = 1;
