@@ -109,7 +109,7 @@ static volatile LONG g_dotnet_runtime_resolved = 0;
 // or with `dps poi(@comp)` in a debugger against the real binary. A wrong index
 // is still rejected by the output validation in SafeGetMethodName(), but -1
 // avoids the call (and its cost) entirely.
-static int GetMethodNameSlot(dotnet_runtime_t rt, int major, int minor, method_name_abi_t *abi)
+static int GetMethodNameSlot(dotnet_runtime_t rt, int major, int minor, int build, method_name_abi_t *abi)
 {
 	*abi = METHOD_NAME_ABI_NONE;
 
@@ -181,11 +181,18 @@ static int GetMethodNameSlot(dotnet_runtime_t rt, int major, int minor, method_n
 				*abi = METHOD_NAME_ABI_FRAMEWORK_V2;
 				return 102; // .NET 4.6 - 4.6.2
 			case 7:
-				*abi = METHOD_NAME_ABI_CORE_V3;
-				return 106; // .NET 4.7 - 4.7.2
+				*abi = METHOD_NAME_ABI_FRAMEWORK_V2;
+				return 106; // .NET 4.7 - 4.7.2 (getMethodName; getMethodNameFromMetadata at 107 is a retail NULL stub)
 			case 8:
-				*abi = METHOD_NAME_ABI_CORE_V3;
-				return 113; // .NET 4.8 - 4.8.1
+				if (build >= 9000) {
+					*abi = METHOD_NAME_ABI_FRAMEWORK_V2;
+					return 117; // .NET 4.8.1 (4.8.9032+, verified on 4.8.9186.0 x64/x86; slot 113 is runWithErrorTrap)
+				}
+				if (build > 0) {
+					*abi = METHOD_NAME_ABI_FRAMEWORK_V2;
+					return 113; // .NET 4.8.0 (4.8.3752 - 4.8.4xxx, verified on 4.8.4110.0 x64/x86)
+				}
+				return -1;
 			default:
 				// clr.dll file-version minors are exactly 0 (4.0-4.5.2), 6, 7
 				// and 8, and 4.8.1 is the final Framework release. Any other
@@ -332,7 +339,7 @@ static void ResolveDotNetRuntime(void)
 		}
 	}
 
-	slot = GetMethodNameSlot(rt, major, minor, &abi);
+	slot = GetMethodNameSlot(rt, major, minor, build, &abi);
 
 	g_dotnet_runtime = rt;
 	memcpy(g_dotnet_version, version, sizeof(g_dotnet_version));
