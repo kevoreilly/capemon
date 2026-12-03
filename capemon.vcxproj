@@ -259,6 +259,7 @@
     <ClCompile Include="hook_com.c" />
     <ClCompile Include="hook_crypto.c" />
     <ClCompile Include="hook_file.c" />
+    <ClCompile Include="hook_gdiplus.c" />
     <ClCompile Include="hook_lang.c" />
     <ClCompile Include="hook_misc.c" />
     <ClCompile Include="hook_network.c" />
