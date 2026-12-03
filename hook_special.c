@@ -162,9 +162,9 @@ HOOKDEF_NOTAIL(WINAPI, LdrUnloadDll,
 	return 0;
 }
 
-static int transparency_dummy;
-
-void start_transparent_hooks(){transparency_dummy++;}
+#ifdef _MSC_VER
+#pragma code_seg(push, ".trhook")
+#endif
 
 HOOKDEF(BOOL, WINAPI, LdrpCallInitRoutine,
 	__in PDLL_INIT_ROUTINE InitRoutine,
@@ -213,7 +213,9 @@ HOOKDEF(int, __fastcall, FindFixAndRun,
 	return Old_FindFixAndRun(cmdnode);
 }
 
-void end_transparent_hooks(){transparency_dummy--;}
+#ifdef _MSC_VER
+#pragma code_seg(pop)
+#endif
 
 HOOKDEF(BOOL, WINAPI, CreateProcessInternalW,
 	__in_opt	LPVOID lpUnknown1,

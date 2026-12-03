@@ -645,6 +645,7 @@ BOOL APIENTRY DllMain(HANDLE hModule, DWORD dwReason, LPVOID lpReserved)
 
 		g_our_dll_base = (ULONG_PTR)hModule;
 		g_our_dll_size = get_image_size(g_our_dll_base);
+		init_transparent_hooks_range();
 		ntdll_base = (ULONG_PTR)GetModuleHandle("ntdll");
 		if (ntdll_base)
 			ntdll_size = get_image_size(ntdll_base);
