@@ -51,15 +51,47 @@ if ($targets.Count -eq 0) {
     return
 }
 
+# Helper to read PE COFF Machine architecture (x64/x86) directly from the binary header
+function Get-PeArchitecture {
+    param([string]$FilePath)
+    try {
+        $fs = [System.IO.File]::OpenRead($FilePath)
+        try {
+            $br = New-Object System.IO.BinaryReader($fs)
+            $fs.Seek(0x3C, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $peOffset = $br.ReadInt32()
+            $fs.Seek($peOffset + 4, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $machine = $br.ReadUInt16()
+            if ($machine -eq 0x8664) { return "x64" }
+            if ($machine -eq 0x014C) { return "x86" }
+            return ("0x{0:X4}" -f $machine)
+        } finally {
+            $fs.Close()
+        }
+    } catch {
+        return "Unknown"
+    }
+}
+
 # Create a clean results array
 $results = @()
 
 foreach ($target in $targets) {
-    # Get the parent directory name as the version representation
-    $versionDir = Split-Path (Split-Path $target.FullName -Parent) -Leaf
+    # Get the parent directory name as the version representation; include grandparent if parent is x86/x64
+    $parentDir = Split-Path $target.FullName -Parent
+    $versionDir = Split-Path $parentDir -Leaf
+    if ($versionDir -in @("x86", "x64")) {
+        $grandParent = Split-Path (Split-Path $parentDir -Parent) -Leaf
+        if ($grandParent) {
+            $versionDir = "$grandParent/$versionDir"
+        }
+    }
     $fileName = $target.Name
+    $arch = Get-PeArchitecture -FilePath $target.FullName
+    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($target.FullName)
+    $fileVersion = "$($vi.FileMajorPart).$($vi.FileMinorPart).$($vi.FileBuildPart).$($vi.FilePrivatePart)"
 
-    Write-Host "Processing $fileName ($versionDir)..." -ForegroundColor Yellow
+    Write-Host "Processing $fileName ($versionDir, $arch, FV=$fileVersion)..." -ForegroundColor Yellow
 
     # Determine module name and default target method based on runtime type
     $moduleName = if ($fileName -eq "coreclr.dll") { "coreclr" } elseif ($fileName -eq "mscorwks.dll") { "mscorwks" } else { "clr" }
@@ -109,7 +141,7 @@ foreach ($target in $targets) {
 
         # Parse dps output to find the index mathematically
         $baseDecimal = [Convert]::ToInt64($vtableAddressHex, 16)
-        $pointerSize = if ($vtableAddressHex.Length -le 8) { 4 } else { 8 }
+        $pointerSize = if ($arch -eq "x64") { 8 } elseif ($arch -eq "x86") { 4 } elseif ($vtableAddressHex.Length -le 8) { 4 } else { 8 }
 
         $dpsLines = $dpsOutput -split "`r?`n"
         $found = $false
@@ -118,7 +150,7 @@ foreach ($target in $targets) {
         foreach ($line in $dpsLines) {
             if ($line -match '^\s*([0-9a-fA-F`]+)\s+([0-9a-fA-F`]+)\s+(.*)') {
                 $entryAddressHex = $Matches[1] -replace '`', ''
-                $symbolName = $Matches[3]
+                $symbolName = $Matches[3].Trim()
                 
                 if ($symbolName -like "*::$targetMethod") {
                     $entryDecimal = [Convert]::ToInt64($entryAddressHex, 16)
@@ -134,7 +166,7 @@ foreach ($target in $targets) {
             foreach ($line in $dpsLines) {
                 if ($line -match '^\s*([0-9a-fA-F`]+)\s+([0-9a-fA-F`]+)\s+(.*)') {
                     $entryAddressHex = $Matches[1] -replace '`', ''
-                    $symbolName = $Matches[3]
+                    $symbolName = $Matches[3].Trim()
                     
                     if ($symbolName -like "*::getMethodName") {
                         $entryDecimal = [Convert]::ToInt64($entryAddressHex, 16)
@@ -171,12 +203,14 @@ foreach ($target in $targets) {
 
     # Append to results
     $results += [PSCustomObject]@{
-        "Runtime"   = if ($fileName -eq "coreclr.dll") { "CoreCLR" } elseif ($fileName -eq "mscorwks.dll") { "Framework (v2/v3.5)" } else { "Framework" }
-        "Version"   = $versionDir
-        "Method"    = $targetMethod
-        "Slot"      = $slotIndex
-        "Signature" = $methodSig
-        "Path"      = $target.FullName
+        "Runtime"     = if ($fileName -eq "coreclr.dll") { "CoreCLR" } elseif ($fileName -eq "mscorwks.dll") { "Framework (v2/v3.5)" } else { "Framework" }
+        "Version"     = $versionDir
+        "Arch"        = $arch
+        "FileVersion" = $fileVersion
+        "Method"      = $targetMethod
+        "Slot"        = $slotIndex
+        "Signature"   = $methodSig
+        "Path"        = $target.FullName
     }
 }
 

@@ -29,10 +29,13 @@ TEMP_EXTRACT_DIR = os.path.abspath("./dotnet_temp_extraction")
 # .NET CORE CONFIGURATION (NuGet packages)
 # ------------------------------------------------------------------------------
 CORE_PACKAGES = [
-    # Legacy CoreCLR 1.0 - 2.0
+    # Legacy CoreCLR 1.0 - 1.1
     "runtime.win7-x64.microsoft.netcore.runtime.coreclr",
     "runtime.win7-x86.microsoft.netcore.runtime.coreclr",
-    # Modern CoreCLR 2.1 - 10.0+
+    # CoreCLR 2.0 - 2.2
+    "runtime.win-x64.microsoft.netcore.app",
+    "runtime.win-x86.microsoft.netcore.app",
+    # Modern CoreCLR 3.0 - 11.0+
     "microsoft.netcore.app.runtime.win-x64",
     "microsoft.netcore.app.runtime.win-x86",
 ]

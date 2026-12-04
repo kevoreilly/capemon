@@ -43,7 +43,7 @@ Through symbol analysis and JIT-EE design research, the retrieval methods fall i
 
 ### 3. **Core V4 (ABI V4)**
 *   **Method Name:** `getMethodNameFromMetadata`
-*   **Availability:** .NET Core 3.0 - 3.1, .NET 5.0 - 8.0, .NET 10.0
+*   **Availability:** .NET Core 3.0 - 3.1, .NET 5.0 - 8.0
 *   **Signature:**
     ```cpp
     const char* getMethodNameFromMetadata(CORINFO_METHOD_HANDLE ftn, const char** className, const char** namespaceName, const char** enclosingClassName);
@@ -52,7 +52,7 @@ Through symbol analysis and JIT-EE design research, the retrieval methods fall i
 
 ### 4. **Core V5 (ABI V5)**
 *   **Method Name:** `getMethodNameFromMetadata`
-*   **Availability:** .NET 9.0, .NET 11.0
+*   **Availability:** .NET 9.0 - 11.0
 *   **Signature:**
     ```cpp
     const char* getMethodNameFromMetadata(CORINFO_METHOD_HANDLE ftn, const char** className, const char** namespaceName, const char** enclosingClassName, size_t maxEnclosingClassNames);
@@ -103,44 +103,44 @@ This table contains the exact, 0-based vtable slot indexes and method signatures
 | **.NET Framework** | **4.7 - 4.7.2** | `clr.dll` | `getMethodName` | **106** | `(CORINFO_METHOD_HANDLE ftn, const char** moduleName)` | **ABI V2** |
 | **.NET Framework** | **4.8.0** (`4.8.3752` - `4.8.4xxx`) | `clr.dll` | `getMethodName` | **113** | `(CORINFO_METHOD_HANDLE ftn, const char** moduleName)` | **ABI V2** |
 | **.NET Framework** | **4.8.1** (`4.8.9032+`) | `clr.dll` | `getMethodName` | **117** | `(CORINFO_METHOD_HANDLE ftn, const char** moduleName)` | **ABI V2** |
-| **.NET Core** | **1.1** | `coreclr.dll` | `getMethodName` | **105** | `(CORINFO_METHOD_HANDLE ftn, const char** moduleName)` | **ABI V2** |
-| **.NET Core** | **2.0** | `coreclr.dll` | `getMethodName` | **106** | `(CORINFO_METHOD_HANDLE ftn, const char** moduleName)` | **ABI V2** |
-| **.NET Core** | **2.1 - 2.2** | `coreclr.dll` | `getMethodNameFromMetadata` | **114** | `(CORINFO_METHOD_HANDLE, const char**, const char**)` | **ABI V3** |
-| **.NET Core** | **3.0 - 3.1** | `coreclr.dll` | `getMethodNameFromMetadata` | **118** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
-| **.NET** | **5.0** | `coreclr.dll` | `getMethodNameFromMetadata` | **113** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
-| **.NET** | **6.0** | `coreclr.dll` | `getMethodNameFromMetadata` | **115** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
-| **.NET** | **7.0** | `coreclr.dll` | `getMethodNameFromMetadata` | **117** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
-| **.NET** | **8.0** | `coreclr.dll` | `getMethodNameFromMetadata` | **115** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
-| **.NET** | **9.0** | `coreclr.dll` | `getMethodNameFromMetadata` | **120** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**, size_t)` | **ABI V5** |
-| **.NET** | **10.0** | `coreclr.dll` | `getMethodNameFromMetadata` | **122** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**, size_t)` | **ABI V5** |
-| **.NET** | **11.0** | `coreclr.dll` | `getMethodNameFromMetadata` | **123** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**, size_t)` | **ABI V5** |
+| **.NET Core** | **1.1** (`1.1.0` - `1.1.13`, FV `4.6.*`) | `coreclr.dll` | `getMethodName` | **105** | `(CORINFO_METHOD_HANDLE ftn, const char** moduleName)` | **ABI V2** |
+| **.NET Core** | **2.0** (`2.0.0` - `2.0.9`, FV `4.6.*`) | `coreclr.dll` | `getMethodName` | **106** | `(CORINFO_METHOD_HANDLE ftn, const char** moduleName)` | **ABI V2** |
+| **.NET Core** | **2.1 - 2.2** (`2.1.0` - `2.2.8`, FV `4.6.*`) | `coreclr.dll` | `getMethodNameFromMetadata` | **114** | `(CORINFO_METHOD_HANDLE, const char**, const char**)` | **ABI V3** |
+| **.NET Core** | **3.0 - 3.1** (`3.0.0` - `3.1.32`, FV `4.700.*`) | `coreclr.dll` | `getMethodNameFromMetadata` | **118** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
+| **.NET** | **5.0** (`5.0.0` - `5.0.17`) | `coreclr.dll` | `getMethodNameFromMetadata` | **113** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
+| **.NET** | **6.0** (`6.0.0` - `6.0.36`) | `coreclr.dll` | `getMethodNameFromMetadata` | **115** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
+| **.NET** | **7.0** (`7.0.0` - `7.0.20`) | `coreclr.dll` | `getMethodNameFromMetadata` | **117** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
+| **.NET** | **8.0** (`8.0.0` - `8.0.34`) | `coreclr.dll` | `getMethodNameFromMetadata` | **115** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**)` | **ABI V4** |
+| **.NET** | **9.0** (`9.0.0` - `9.0.23`) | `coreclr.dll` | `getMethodNameFromMetadata` | **120** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**, size_t)` | **ABI V5** |
+| **.NET** | **10.0** (`10.0.0` - `10.0.15`) | `coreclr.dll` | `getMethodNameFromMetadata` | **122** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**, size_t)` | **ABI V5** |
+| **.NET** | **11.0** (`11.0.0` RC1+ / GA, `11.0.26.42628+`) | `coreclr.dll` | `getMethodNameFromMetadata` | **125** | `(CORINFO_METHOD_HANDLE, const char**, const char**, const char**, size_t)` | **ABI V5** |
 
 ---
 
 ## Exhaustive Validation Run Results
 
-The entire `.NET` runtime repository (`docs/dotnet/dotnet_runtimes`) containing over 1,040 `coreclr.dll` and `clr.dll` binaries was scanned. Every major, minor, and servicing build was matched and validated:
+Verified against official Microsoft NuGet runtime packages (`win-x64` and `win-x86`) and Microsoft Symbol Server PDBs (`CEEJitInfo::vftable`) through the latest releases as of December 2026:
 
-1.  **.NET Core 1.0.1 / 1.0.2-rc2:** Slot **102** (V2)
-2.  **.NET Core 1.0.2+ / 1.1.x:** Slot **105** (V2)
-3.  **.NET Core 2.0.x:** Slot **106** (V2)
-4.  **.NET Core 2.1 / 2.2:** Slot **114** (V3)
-5.  **.NET Core 3.0 / 3.1:** Slot **118** (V4)
-6.  **.NET 5.0:** Slot **113** (V4)
-7.  **.NET 6.0:** Slot **115** (V4)
-8.  **.NET 7.0:** Slot **117** (V4)
-9.  **.NET 8.0:** Slot **115** (V4)
-10. **.NET 9.0:** Slot **120** (V5)
-11. **.NET 10.0:** Slot **122** (V5)
-12. **.NET 11.0:** Slot **123** (V5)
+1.  **.NET Core 1.0.1 / 1.0.2-rc2:** Slot **102** (V2, `1.0.1` FV `4.6.23123.0`) — left unresolved (`-1`) in `hook_clr.c` because `1.0.2`–`1.0.16` shifted to slot **105** (FV `1.0.24214.1`–`1.0.27406.1`).
+2.  **.NET Core 1.1.x (`1.1.0` - `1.1.13`):** Slot **105** (V2; embeds FV `4.6.*`, resolved via `Microsoft.NETCore.App\<ver>\` directory).
+3.  **.NET Core 2.0.x (`2.0.0` - `2.0.9`):** Slot **106** (V2; embeds FV `4.6.*`, resolved via `Microsoft.NETCore.App\<ver>\` directory).
+4.  **.NET Core 2.1 / 2.2 (`2.1.0` - `2.2.8`):** Slot **114** (V3; embeds FV `4.6.*`, resolved via `Microsoft.NETCore.App\<ver>\` directory).
+5.  **.NET Core 3.0 / 3.1 (`3.0.0` - `3.1.32`):** Slot **118** (V4; embeds FV `4.700.*`, matched directly by `FileVersion` for both shared and self-contained apps).
+6.  **.NET 5.0 (`5.0.0` - `5.0.17`):** Slot **113** (V4)
+7.  **.NET 6.0 (`6.0.0` - `6.0.36`):** Slot **115** (V4)
+8.  **.NET 7.0 (`7.0.0` - `7.0.20`):** Slot **117** (V4)
+9.  **.NET 8.0 (`8.0.0` - `8.0.34`):** Slot **115** (V4)
+10. **.NET 9.0 (`9.0.0` - `9.0.23`):** Slot **120** (V5)
+11. **.NET 10.0 (`10.0.0` - `10.0.15`):** Slot **122** (V5; every servicing release `10.0.0`–`10.0.15` verified stable at slot `122`)
+12. **.NET 11.0 (`11.0.0-rc.1` - `11.0.0` GA, `11.0.26.42628` - `11.0.26.53018`):** Slot **125** (V5; pre-RC1 previews shifted between `123` on preview 1/2/6/7 and `124` on preview 3–5, so `hook_clr.c` fails closed to `-1` when `major == 11 && minor == 0 && build == 26 && revision < 42628`).
 
-The layout mappings inside `hook_clr.c` are empirically certified as complete and bulletproof across the history of .NET.
+Note on legacy CoreCLR `FileVersion` resources: `coreclr.dll` in Core 1.1–2.2 reports `VS_FIXEDFILEINFO` `FileVersion` `4.6.x.x` (overlapping build ranges across 1.1, 2.0, 2.1, and 2.2) and Core 3.0–3.1 reports `4.700.x.x`. Starting with .NET 5.0, `FileVersion` major matches the .NET runtime major version (`5.0.*` through `11.0.*`).
 
 ---
 
 ## Tooling & Automation
 
-We provide two production-grade automation scripts to manage and analyze .NET runtime engines dynamically:
+We provide three automation scripts to manage and analyze .NET runtime engines:
 
 ### 1. `extract_dotnet_runtimes.py`
 A unified Python script that automatically downloads, extracts, and structures essential .NET Engine and JIT Compiler binaries (`clr.dll`, `clrjit.dll`, `mscorwks.dll`, `mscorjit.dll`) for both architectures (`x86` and `x64`).
@@ -160,16 +160,32 @@ A PowerShell analysis tool that resolves the virtual function table (`vftable`) 
     2. Runs `x <module>!CEEJitInfo::*vftable*` to identify CEEJitInfo virtual function table bases.
     3. Dumps and maps the virtual methods sequentially:
        $$\text{Slot Index} = \frac{\text{Method Address} - \text{VTable Base Address}}{\text{Pointer Size (8 for x64, 4 for x86)}}$$
-    4. Computes the exact 0-based index and retrieves the C++ method signature.
+    4. Computes the exact 0-based index, reads PE `Arch` (`x64`/`x86`) and `FileVersion`, and retrieves the C++ method signature.
 *   **Usage:**
     ```powershell
     Set-ExecutionPolicy Bypass -Scope Process
     .\Extract-DotNetJitLayout.ps1 -RootFolder "C:\Users\Doome\Dotnet libs"
     ```
 
+### 3. `extract_dotnet_jit_layout.py` (Cross-Platform: Linux / macOS / Windows)
+A cross-platform Python equivalent of `Extract-DotNetJitLayout.ps1` that resolves `CEEJitInfo::vftable` slots, `FileVersion`, architecture (`x64`/`x86`), ABI shape (`V2`–`V5`), and C++ signatures without PowerShell or Windows CDB.
+*   **Dependencies:** Python 3.8+, `pefile`, and `llvm-pdbutil` (optional `llvm-undname` for signature demangling).
+*   **Features:** Supports both standard CoreCLR PDBs and OMAP-reordered `.NET Framework` (`clr.dll`) PDBs; can scan local directories (`--root`) or fetch CoreCLR runtimes and PDBs directly from NuGet and Microsoft Symbol Server (`--nuget`).
+*   **Usage:**
+    ```bash
+    # Scan a local directory of extracted .NET binaries (clr.dll / coreclr.dll / mscorwks.dll)
+    python3 docs/dotnet/extract_dotnet_jit_layout.py --root /path/to/dotnet_libs
+
+    # Audit specific CoreCLR versions directly from NuGet + MSDL (x64 & x86)
+    python3 docs/dotnet/extract_dotnet_jit_layout.py --nuget --versions 10.0.15,11.0.0 --arch both
+
+    # Audit the latest release of every channel from Microsoft's releases-index.json
+    python3 docs/dotnet/extract_dotnet_jit_layout.py --nuget --latest --arch x64
+    ```
+
 ---
 
-## How to Sourcing Runtime Binaries Manually
+## How to Source Runtime Binaries Manually
 
 If manual retrieval is ever required to analyze or verify a specific servicing build of an engine module:
 

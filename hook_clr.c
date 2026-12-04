@@ -51,11 +51,11 @@ typedef struct {
 //   .NET Core 2.1 ... .NET 2.2, METHOD_NAME_ABI_CORE_V3:
 //     const char* getMethodNameFromMetadata(CORINFO_METHOD_HANDLE ftn,
 //         const char** className, const char** namespaceName)
-//   .NET Core 3.1 ... .NET 8, METHOD_NAME_ABI_CORE_V4:
+//   .NET Core 3.0 ... .NET 8, METHOD_NAME_ABI_CORE_V4:
 //     const char* getMethodNameFromMetadata(CORINFO_METHOD_HANDLE ftn,
 //         const char** className, const char** namespaceName,
 //         const char** enclosingClassName)
-//   .NET 9+, METHOD_NAME_ABI_CORE_V5 (adds maxEnclosingClassNames):
+//   .NET 9 ... .NET 11, METHOD_NAME_ABI_CORE_V5 (adds maxEnclosingClassNames):
 //     ...same, plus  size_t maxEnclosingClassNames
 typedef enum {
 	METHOD_NAME_ABI_NONE = 0,
@@ -80,7 +80,7 @@ typedef const char* (*fnGetMethodNameFromMetadata_v5)(PVOID _this, PVOID ftn, co
 // --- .NET runtime identification ----------------------------------------------
 // getMethodName() sits at a version-dependent offset in the ICorJitInfo vtable
 // that the runtime deliberately reorders on every JIT-EE interface revision
-// (.NET Framework 2.0/4.x, .NET Core, .NET 5-9...). There is no offset that is
+// (.NET Framework 2.0/4.x, .NET Core, .NET 5-11...). There is no offset that is
 // correct across runtimes, so we never call a hard-coded slot blindly: we
 // identify the running CLR once and look the slot up in GetMethodNameSlot()
 // below. Unknown layout => name resolution is skipped and nothing else changes.
@@ -109,7 +109,7 @@ static volatile LONG g_dotnet_runtime_resolved = 0;
 // or with `dps poi(@comp)` in a debugger against the real binary. A wrong index
 // is still rejected by the output validation in SafeGetMethodName(), but -1
 // avoids the call (and its cost) entirely.
-static int GetMethodNameSlot(dotnet_runtime_t rt, int major, int minor, int build, method_name_abi_t *abi)
+static int GetMethodNameSlot(dotnet_runtime_t rt, int major, int minor, int build, int revision, method_name_abi_t *abi)
 {
 	*abi = METHOD_NAME_ABI_NONE;
 
@@ -119,8 +119,8 @@ static int GetMethodNameSlot(dotnet_runtime_t rt, int major, int minor, int buil
 	case DOTNET_RT_CORE:
 		switch (major) {
 		case 1:
-			// 1.0.1 / 1.0.2-rc2 = 102, 1.0.2+ = 105: not separable at
-			// major.minor granularity, so 1.0 is left unresolved.
+			// 1.0.1 (FV 4.6.23123.0) / 1.0.2-rc2 = 102, 1.0.2+ = 105: not separable
+			// at major.minor granularity, so 1.0 is left unresolved.
 			if (minor != 1)
 				return -1;
 			*abi = METHOD_NAME_ABI_FRAMEWORK_V2;
@@ -129,34 +129,52 @@ static int GetMethodNameSlot(dotnet_runtime_t rt, int major, int minor, int buil
 			if (minor == 0) {
 				*abi = METHOD_NAME_ABI_FRAMEWORK_V2;
 				return 106; // CoreCLR 2.0.x
-			} else {
+			} else if (minor == 1 || minor == 2) {
 				*abi = METHOD_NAME_ABI_CORE_V3;
 				return 114; // CoreCLR 2.1.x, 2.2.x
 			}
+			return -1;
 		case 3:
-			*abi = METHOD_NAME_ABI_CORE_V4;
-			return 118; // CoreCLR 3.0.x / 3.1.x
+			if (minor == 0 || minor == 1) {
+				*abi = METHOD_NAME_ABI_CORE_V4;
+				return 118; // CoreCLR 3.0.x / 3.1.x
+			}
+			return -1;
+		case 4:
+			// CoreCLR 3.0.x / 3.1.x embed FileVersion 4.700.x.x (works for both
+			// shared-framework and self-contained deployments).
+			if (minor == 700) {
+				*abi = METHOD_NAME_ABI_CORE_V4;
+				return 118; // CoreCLR 3.0.x / 3.1.x
+			}
+			return -1;
 		case 5:
 			*abi = METHOD_NAME_ABI_CORE_V4;
-			return 113; // .NET 5.0
+			return 113; // .NET 5.0 (verified 5.0.0 - 5.0.17, x64/x86)
 		case 6:
 			*abi = METHOD_NAME_ABI_CORE_V4;
-			return 115; // .NET 6.0
+			return 115; // .NET 6.0 (verified 6.0.0 - 6.0.36, x64/x86)
 		case 7:
 			*abi = METHOD_NAME_ABI_CORE_V4;
-			return 117; // .NET 7.0
+			return 117; // .NET 7.0 (verified 7.0.0 - 7.0.20, x64/x86)
 		case 8:
 			*abi = METHOD_NAME_ABI_CORE_V4;
-			return 115; // .NET 8.0
+			return 115; // .NET 8.0 (verified 8.0.0 - 8.0.34, x64/x86)
 		case 9:
 			*abi = METHOD_NAME_ABI_CORE_V5;
-			return 120; // .NET 9.0
+			return 120; // .NET 9.0 (verified 9.0.0 - 9.0.23, x64/x86)
 		case 10:
 			*abi = METHOD_NAME_ABI_CORE_V5;
-			return 122; // .NET 10.0
+			return 122; // .NET 10.0 (verified 10.0.0 - 10.0.15, x64/x86)
 		case 11:
+			// .NET 11.0 previews shifted between slots 123 (preview.1/2/6/7) and
+			// 124 (preview.3-5) before stabilizing at slot 125 in 11.0.0-rc.1
+			// (11.0.26.42628) through 11.0.0 GA (11.0.26.53018, x64/x86); slot 123
+			// is now getMethodDefFromMethod(). Fail closed on pre-RC1 previews.
+			if (minor == 0 && build == 26 && revision > 0 && revision < 42628)
+				return -1;
 			*abi = METHOD_NAME_ABI_CORE_V5;
-			return 123; // .NET 11.0
+			return 125; // .NET 11.0 (RC1+ / GA)
 		default:
 			return -1;
 		}
@@ -278,6 +296,8 @@ static void ResolveDotNetRuntime(void)
 	dotnet_runtime_t rt = DOTNET_RT_UNKNOWN;
 	char version[64] = {0};
 	int major = 0, minor = 0, build = 0, revision = 0;
+	int slot_major = 0, slot_minor = 0;
+	BOOL isSharedCoreDir = FALSE;
 	method_name_abi_t abi = METHOD_NAME_ABI_NONE;
 	int slot = -1;
 
@@ -306,6 +326,8 @@ static void ResolveDotNetRuntime(void)
 		char path[MAX_PATH];
 		DWORD len = GetModuleFileNameA(hMod, path, MAX_PATH);
 		if (len > 0 && len < MAX_PATH) {
+			if (rt == DOTNET_RT_CORE && stristr(path, "\\Microsoft.NETCore.App\\"))
+				isSharedCoreDir = TRUE;
 			char *end = strrchr(path, '\\');
 			if (end) {
 				*end = '\0';
@@ -322,24 +344,35 @@ static void ResolveDotNetRuntime(void)
 		GetDllVersion(hMod, &major, &minor, &build, &revision);
 	}
 
+	slot_major = major;
+	slot_minor = minor;
+
 	// Fallback to directory-name parsing if GetDllVersion didn't resolve the
-	// version. CoreCLR only: its directory is the real runtime version
-	// (Microsoft.NETCore.App\8.0.11). Framework's is v4.0.30319 for every
-	// 4.x release, so parsing it would mislabel 4.6/4.7/4.8 as 4.0 and pick
-	// the wrong slot and ABI; without a resource version Framework stays
-	// unresolved (slot -1).
-	if (major == 0 && rt == DOTNET_RT_CORE && version[0]) {
+	// version, or for legacy CoreCLR 1.x/2.x whose coreclr.dll embeds a shared
+	// 4.6.x FileVersion across 1.1, 2.0, 2.1 and 2.2 (only when loaded from the
+	// official shared Microsoft.NETCore.App\<ver>\ directory). CoreCLR only:
+	// Framework's directory is v4.0.30319 for every 4.x release, so parsing it
+	// would mislabel 4.6/4.7/4.8 as 4.0 and pick the wrong slot and ABI; without
+	// a resource version Framework stays unresolved (slot -1).
+	if (rt == DOTNET_RT_CORE && version[0] &&
+		(major == 0 || (major == 4 && minor == 6 && isSharedCoreDir))) {
 		int dir_major = 0, dir_minor = 0;
 		if (sscanf(version, "%d.%d", &dir_major, &dir_minor) == 2) {
-			major = dir_major;
-			minor = dir_minor;
-		} else if (sscanf(version, "%d", &dir_major) == 1) {
+			slot_major = dir_major;
+			slot_minor = dir_minor;
+			if (major == 0) {
+				major = dir_major;
+				minor = dir_minor;
+			}
+		} else if (major == 0 && sscanf(version, "%d", &dir_major) == 1) {
+			slot_major = dir_major;
+			slot_minor = 0;
 			major = dir_major;
 			minor = 0;
 		}
 	}
 
-	slot = GetMethodNameSlot(rt, major, minor, build, &abi);
+	slot = GetMethodNameSlot(rt, slot_major, slot_minor, build, revision, &abi);
 
 	g_dotnet_runtime = rt;
 	memcpy(g_dotnet_version, version, sizeof(g_dotnet_version));
