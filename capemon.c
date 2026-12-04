@@ -91,7 +91,7 @@ extern void YaraScan(PVOID Address, SIZE_T Size);
 extern BOOL IsAddressAccessible(PVOID Address);
 
 extern BOOL set_hooks_dll(const wchar_t *library);
-extern void set_hooks_by_export_directory(const wchar_t *exportdirectory, const wchar_t *library);
+extern void set_hooks_by_export_directory(const wchar_t *exportname, HMODULE module);
 extern void revalidate_all_hooks(void);
 extern void set_hooks();
 
@@ -129,6 +129,30 @@ int path_is_shared(const wchar_t *path1, const wchar_t *path2)
 	if (len && !wcsnicmp(path1, path2, len))
 		return 1;
 	return 0;
+}
+
+static BOOL get_export_basename(PVOID base, wchar_t *out, size_t count)
+{
+	size_t i = 0;
+	wchar_t *ext;
+
+	__try {
+		PCHAR name = GetExportDirectory(base);
+		if (!name)
+			return FALSE;
+		for (; i < count - 1 && name[i]; i++)
+			out[i] = (unsigned char)name[i];
+	}
+	__except(EXCEPTION_EXECUTE_HANDLER) {
+		return FALSE;
+	}
+	out[i] = L'\0';
+
+	ext = wcsrchr(out, L'.');
+	if (ext && !wcsicmp(ext, L".dll"))
+		*ext = L'\0';
+
+	return out[0] != L'\0';
 }
 
 VOID CALLBACK New_DllLoadNotification(
@@ -185,24 +209,12 @@ VOID CALLBACK New_DllLoadNotification(
 			}
 		}
 		else {
-			SIZE_T numconverted, size;
-			WCHAR exportdirectory_w[MAX_PATH];
-			char* exportdirectory;
-
 			add_dll_range((ULONG_PTR)NotificationData->Loaded.DllBase, (ULONG_PTR)NotificationData->Loaded.DllBase + GetAllocationSize(NotificationData->Loaded.DllBase));
 
 			if (!set_hooks_dll(dllname)) {
-				exportdirectory = GetExportDirectory(NotificationData->Loaded.DllBase);
-				if (exportdirectory) {
-					size = strlen(exportdirectory);
-					mbstowcs_s(&numconverted, exportdirectory_w, MAX_PATH, exportdirectory, size+1);
-					for (unsigned int i=0; i<numconverted; i++) {
-						if (!wcsnicmp(exportdirectory_w+i, L".dll", 4))
-							memset(exportdirectory_w+i, 0, sizeof(WCHAR));
-					}
-					if (wcsicmp(dllname, exportdirectory_w))
-						set_hooks_by_export_directory(exportdirectory_w, dllname);
-				}
+				wchar_t exportname[MAX_PATH];
+				if (get_export_basename(NotificationData->Loaded.DllBase, exportname, MAX_PATH) && wcsicmp(dllname, exportname))
+					set_hooks_by_export_directory(exportname, (HMODULE)NotificationData->Loaded.DllBase);
 			}
 
 			DebugOutput("DLL loaded at 0x%p: %ws (0x%x bytes).\n", NotificationData->Loaded.DllBase, library.Buffer, NotificationData->Loaded.SizeOfImage);
