@@ -166,6 +166,7 @@ int ide(_DecodedInst* instruction, void *addr);
 hook_data_t *alloc_hookdata_near(void *addr);
 
 int hook_api(hook_t *h, int type);
+int hook_api_module(hook_t *h, int type, HMODULE target);
 
 hook_info_t* hook_info();
 
