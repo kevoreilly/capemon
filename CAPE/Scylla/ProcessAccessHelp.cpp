@@ -21,11 +21,10 @@ DWORD_PTR ProcessAccessHelp::maxValidAddress = 0;
 std::vector<ModuleInfo> ProcessAccessHelp::moduleList; //target process module list
 std::vector<ModuleInfo> ProcessAccessHelp::ownModuleList; //own module list
 
-_DecodedInst  ProcessAccessHelp::decodedInstructions[MAX_INSTRUCTIONS];
+DISASM_INST   ProcessAccessHelp::decodedInstructions[MAX_INSTRUCTIONS];
 unsigned int  ProcessAccessHelp::decodedInstructionsCount = 0;
-_DInst ProcessAccessHelp::decomposerResult[MAX_INSTRUCTIONS];
-unsigned int ProcessAccessHelp::decomposerInstructionsCount = 0;
-_CodeInfo ProcessAccessHelp::decomposerCi = {0};
+ScyllaInsn    ProcessAccessHelp::decomposerResult[MAX_INSTRUCTIONS];
+unsigned int  ProcessAccessHelp::decomposerInstructionsCount = 0;
 
 BYTE ProcessAccessHelp::fileHeaderFromDisk[PE_HEADER_BYTES_COUNT];
 
@@ -261,72 +260,71 @@ bool ProcessAccessHelp::readMemoryFromProcess(DWORD_PTR address, SIZE_T size, LP
 	return returnValue;
 }
 
-bool ProcessAccessHelp::decomposeMemory(BYTE * dataBuffer, SIZE_T bufferSize, DWORD_PTR startAddress)
+bool ProcessAccessHelp::decomposeMemory(BYTE * dataBuffer, SIZE_T bufferSize, DWORD_PTR startAddress, SIZE_T * bytesConsumed)
 {
-
-	ZeroMemory(&decomposerCi, sizeof(_CodeInfo));
-	decomposerCi.code = dataBuffer;
-	decomposerCi.codeLen = (int)bufferSize;
-	decomposerCi.dt = dt;
-	decomposerCi.codeOffset = startAddress;
+	const ZydisDecoder * decoder = disasm_get_decoder(is64, 0);
+	SIZE_T off = 0;
+	unsigned int count = 0;
 
 	decomposerInstructionsCount = 0;
+	if (bytesConsumed)
+		*bytesConsumed = 0;
 
-	if (distorm_decompose(&decomposerCi, decomposerResult, sizeof(decomposerResult)/sizeof(decomposerResult[0]), &decomposerInstructionsCount) == DECRES_INPUTERR)
-	{
-#ifdef DEBUG_COMMENTS
-		DebugOutput("decomposeMemory: distorm_decompose == DECRES_INPUTERR");
-#endif
+	if (!dataBuffer || !bufferSize)
 		return false;
-	}
-	else
+
+	while (off < bufferSize && count < MAX_INSTRUCTIONS)
 	{
-		return true;
+		ScyllaInsn & slot = decomposerResult[count];
+		ZydisDecoderContext dctx;
+		slot.addr = startAddress + off;
+		slot.bytes = dataBuffer + off;
+		if (ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(decoder, &dctx, dataBuffer + off, bufferSize - off, &slot.insn)) &&
+			slot.insn.length > 0)
+		{
+			/* Scylla only inspects operands on >= 5-byte CALL/JMP/MOV/PUSH/LEA instructions */
+			bool needOps = slot.insn.length >= 5 && slot.insn.operand_count_visible > 0 &&
+				(slot.insn.meta.category == ZYDIS_CATEGORY_CALL ||
+				 slot.insn.meta.category == ZYDIS_CATEGORY_UNCOND_BR ||
+				 slot.insn.mnemonic == ZYDIS_MNEMONIC_MOV ||
+				 slot.insn.mnemonic == ZYDIS_MNEMONIC_PUSH ||
+				 slot.insn.mnemonic == ZYDIS_MNEMONIC_LEA);
+			if (needOps && !ZYAN_SUCCESS(ZydisDecoderDecodeOperands(decoder, &dctx, &slot.insn, slot.ops, slot.insn.operand_count_visible)))
+			{
+				slot.valid = false;
+				slot.insn.length = 1;
+				off += 1;
+			}
+			else
+			{
+				slot.valid = true;
+				off += slot.insn.length;
+			}
+		}
+		else
+		{
+			slot.valid = false;
+			slot.insn.length = 1;
+			off += 1;
+		}
+		count++;
 	}
+
+	decomposerInstructionsCount = count;
+	if (bytesConsumed)
+		*bytesConsumed = off;
+
+	return true;
 }
 
 bool ProcessAccessHelp::disassembleMemory(BYTE * dataBuffer, SIZE_T bufferSize, DWORD_PTR startOffset)
 {
-	// Holds the result of the decoding.
-	_DecodeResult res;
-
-	// next is used for instruction's offset synchronization.
-	// decodedInstructionsCount holds the count of filled instructions' array by the decoder.
-
 	decodedInstructionsCount = 0;
-
-	_OffsetType offset = startOffset;
-
-	res = distorm_decode(offset, dataBuffer, (int)bufferSize, dt, decodedInstructions, MAX_INSTRUCTIONS, &decodedInstructionsCount);
-
-/*	for (unsigned int i = 0; i < decodedInstructionsCount; i++) {
-#ifdef SUPPORT_64BIT_OFFSET
-		DebugOutput("%0*I64x (%02d) %-24s %s%s%s\n", dt != Decode64Bits ? 8 : 16, decodedInstructions[i].offset, decodedInstructions[i].size, (char*)decodedInstructions[i].instructionHex.p, (char*)decodedInstructions[i].mnemonic.p, decodedInstructions[i].operands.length != 0 ? " " : "", (char*)decodedInstructions[i].operands.p);
-#else
-		DebugOutput("%08x (%02d) %-24s %s%s%s\n", decodedInstructions[i].offset, decodedInstructions[i].size, (char*)decodedInstructions[i].instructionHex.p, (char*)decodedInstructions[i].mnemonic.p, decodedInstructions[i].operands.length != 0 ? " " : "", (char*)decodedInstructions[i].operands.p);
-#endif
-
-	}*/
-
-	if (res == DECRES_INPUTERR)
-	{
-#ifdef DEBUG_COMMENTS
-		DebugOutput("disassembleMemory: res == DECRES_INPUTERR");
-#endif
+	if (!dataBuffer || !bufferSize)
 		return false;
-	}
-	else if (res == DECRES_SUCCESS)
-	{
-		//DebugOutput("disassembleMemory: res == DECRES_SUCCESS\n");
-		return true;
-	}
-	else
-	{
-#ifdef DEBUG_COMMENTS
-		DebugOutput("disassembleMemory: res == %d", res);
-#endif
-		return true; //not all instructions fit in buffer
-	}
+
+	decodedInstructionsCount = disasm_decode_buffer_text(startOffset, dataBuffer, bufferSize, is64, decodedInstructions, MAX_INSTRUCTIONS);
+	return true;
 }
 
 DWORD_PTR ProcessAccessHelp::findPattern(DWORD_PTR startOffset, DWORD size, BYTE * pattern, const char * mask)

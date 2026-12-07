@@ -18,7 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <stdio.h>
 #include <stdarg.h>
-#include <distorm.h>
+#include <disasm.h>
 #include "ntapi.h"
 #include "misc.h"
 #include "hooking.h"
@@ -251,29 +251,18 @@ static int parse_stack_trace(void *msg, ULONG_PTR addr)
 
 void Disassemble(PVOID Address)
 {
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
-	unsigned int DecodedInstructionsCount = 0;
-
-#ifdef _WIN64
-	DecodeType = Decode64Bits;
-#else
-	DecodeType = Decode32Bits;
-#endif
+	DISASM_INST DecodedInstruction;
 
 	if (!Address || !IsAddressAccessible(Address))
 		return;
 
-	Result = distorm_decode(Offset, (const unsigned char*)Address, 0x10, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
-
-	if (!DecodedInstruction.size)
-		return;
-
 #ifdef _WIN64
+	if (!disasm_decode_text(0, Address, 0x10, 1, &DecodedInstruction) || !DecodedInstruction.size)
+		return;
 	DebugOutput("0x%p  %-24s %-6s%-4s%-30s", Address, (char*)_strupr(DecodedInstruction.instructionHex.p), DecodedInstruction.mnemonic.p, DecodedInstruction.operands.length != 0 ? " " : "", DecodedInstruction.operands.p);
 #else
+	if (!disasm_decode_text(0, Address, 0x10, 0, &DecodedInstruction) || !DecodedInstruction.size)
+		return;
 	DebugOutput("0x%p  %-24s %-6s%-4s%-30s", (unsigned int)Address, (char*)_strupr(DecodedInstruction.instructionHex.p), DecodedInstruction.mnemonic.p, DecodedInstruction.operands.length != 0 ? " " : "", DecodedInstruction.operands.p);
 #endif
 }
@@ -478,17 +467,12 @@ next:
 
 	if (is_valid_address_range(eip, 16)) {
 		PCHAR FunctionName;
-		_DecodeType DecodeType;
-		_DecodeResult Result;
-		_OffsetType Offset = 0;
-		_DecodedInst DecodedInstruction;
-		unsigned int DecodedInstructionsCount = 0;
+		DISASM_INST DecodedInstruction;
 #ifdef _WIN64
-		DecodeType = Decode64Bits;
+		disasm_decode_text(0, (const void*)eip, 0x10, 1, &DecodedInstruction);
 #else
-		DecodeType = Decode32Bits;
+		disasm_decode_text(0, (const void*)eip, 0x10, 0, &DecodedInstruction);
 #endif
-		Result = distorm_decode(Offset, (const unsigned char*)eip, 0x100, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
 
 		if (dllname)
 		{

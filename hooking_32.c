@@ -19,7 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <stdio.h>
 #include <stddef.h>
 #include "ntapi.h"
-#include <distorm.h>
+#include <disasm.h>
 #include "hooking.h"
 #include "ignore.h"
 #include "unhook.h"
@@ -35,26 +35,14 @@ extern SIZE_T GetAllocationSize(PVOID Address);
 // length disassembler engine
 int lde(void *addr)
 {
-	// the length of an instruction is 16 bytes max, but there can also be
-	// 16 instructions of length one, so.. we support "decomposing" 16
-	// instructions at once, max
-	unsigned int used_instruction_count; _DInst instructions[16];
-	_CodeInfo code_info = { 0, 0, addr, 16, Decode32Bits };
-	_DecodeResult ret = distorm_decompose(&code_info, instructions, 16,
-		&used_instruction_count);
-
-	return ret == DECRES_SUCCESS ? instructions[0].size : 0;
+	ZydisDecodedInstruction insn;
+	return (int)disasm_decode_insn(addr, 15, 0, &insn, NULL);
 }
 
 // instruction disassembler engine
-int ide(_DecodedInst* instruction, void *addr)
+int ide(DISASM_INST* instruction, void *addr)
 {
-	unsigned int used_instruction_count; _DecodedInst instructions[16];
-	_DecodeResult ret = distorm_decode(0, addr, 16, Decode32Bits, instructions, 1, &used_instruction_count);
-	if (ret)
-		*instruction = instructions[0];
-
-	return ret;
+	return disasm_decode_text(0, addr, 15, 0, instruction);
 }
 
 // create a trampoline at the given address, that is, we are going to replace
