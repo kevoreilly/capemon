@@ -22,6 +22,7 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 #include "CAPE.h"
 #include "Debugger.h"
 #include "YaraHarness.h"
+#include "NtdllResolver.h"
 #include "..\config.h"
 #include "..\alloc.h"
 
@@ -41,7 +42,7 @@ extern BOOL BreakpointsHit, TraceRunning;
 YR_RULES* Rules = NULL;
 BOOL YaraActivated, YaraLogging;
 #ifdef _WIN64
-extern PVOID LdrpInvertedFunctionTableSRWLock, LdrpMrdataLock;
+extern PVOID LdrpInvertedFunctionTableSRWLock, LdrpMrdataLock, RtlpDynamicFunctionTableLock;
 #endif
 
 char InternalYara[] =
@@ -780,36 +781,62 @@ BOOL YaraInit()
 			PIMAGE_NT_HEADERS nt = (PIMAGE_NT_HEADERS)((PBYTE)hNtdll + dos->e_lfanew);
 			PBYTE ntdll_base = (PBYTE)hNtdll;
 			PBYTE ntdll_end = ntdll_base + nt->OptionalHeader.SizeOfImage;
-			PVOID RtlInsertInvertedFunctionTable = GetAddressByYara(hNtdll, "RtlInsertInvertedFunctionTable");
-			PVOID LdrProtectMrdata;
+			PVOID inv_lock = NULL, mrdata_lock = NULL, dyn_lock = NULL;
+			PVOID RtlInsertInvertedFunctionTable = NULL;
+			PVOID LdrProtectMrdata = NULL;
 
-			if (RtlInsertInvertedFunctionTable)
+			ResolveNtdllLocks(hNtdll, &inv_lock, &mrdata_lock, &dyn_lock);
+			if (inv_lock)
 			{
-				PVOID resolved = (PVOID)((PBYTE)RtlInsertInvertedFunctionTable + *(LONG*)((PBYTE)RtlInsertInvertedFunctionTable + 3) + 7);
-				if ((PBYTE)resolved >= ntdll_base && (PBYTE)resolved <= ntdll_end - sizeof(PVOID))
-				{
-					LdrpInvertedFunctionTableSRWLock = resolved;
-					DebugOutput("RtlInsertInvertedFunctionTable 0x%p, LdrpInvertedFunctionTableSRWLock 0x%p", RtlInsertInvertedFunctionTable, LdrpInvertedFunctionTableSRWLock);
-				}
-				else
-					DebugOutput("YaraInit: RtlInsertInvertedFunctionTable at 0x%p resolved lock 0x%p outside ntdll [0x%p, 0x%p)", RtlInsertInvertedFunctionTable, resolved, ntdll_base, ntdll_end);
+				LdrpInvertedFunctionTableSRWLock = inv_lock;
+				DebugOutput("ResolveNtdllLocks: LdrpInvertedFunctionTableSRWLock 0x%p", LdrpInvertedFunctionTableSRWLock);
 			}
 			else
-				DebugOutput("YaraInit: RtlInsertInvertedFunctionTable pattern did not match ntdll (0x%p)", hNtdll);
-			LdrProtectMrdata = GetAddressByYara(hNtdll, "LdrProtectMrdata");
-			if (LdrProtectMrdata)
 			{
-				PVOID resolved = (PVOID)((PBYTE)LdrProtectMrdata + *(LONG*)((PBYTE)LdrProtectMrdata + 3) + 7);
-				if ((PBYTE)resolved >= ntdll_base && (PBYTE)resolved <= ntdll_end - sizeof(PVOID))
+				RtlInsertInvertedFunctionTable = GetAddressByYara(hNtdll, "RtlInsertInvertedFunctionTable");
+				if (RtlInsertInvertedFunctionTable)
 				{
-					LdrpMrdataLock = resolved;
-					DebugOutput("LdrProtectMrdata 0x%p, LdrpMrdataLock 0x%p", LdrProtectMrdata, LdrpMrdataLock);
+					PVOID resolved = (PVOID)((PBYTE)RtlInsertInvertedFunctionTable + *(LONG*)((PBYTE)RtlInsertInvertedFunctionTable + 3) + 7);
+					if ((PBYTE)resolved >= ntdll_base && (PBYTE)resolved <= ntdll_end - sizeof(PVOID))
+					{
+						LdrpInvertedFunctionTableSRWLock = resolved;
+						DebugOutput("RtlInsertInvertedFunctionTable 0x%p, LdrpInvertedFunctionTableSRWLock 0x%p", RtlInsertInvertedFunctionTable, LdrpInvertedFunctionTableSRWLock);
+					}
+					else
+						DebugOutput("YaraInit: RtlInsertInvertedFunctionTable at 0x%p resolved lock 0x%p outside ntdll [0x%p, 0x%p)", RtlInsertInvertedFunctionTable, resolved, ntdll_base, ntdll_end);
 				}
 				else
-					DebugOutput("YaraInit: LdrProtectMrdata at 0x%p resolved lock 0x%p outside ntdll [0x%p, 0x%p)", LdrProtectMrdata, resolved, ntdll_base, ntdll_end);
+					DebugOutput("YaraInit: RtlInsertInvertedFunctionTable pattern did not match ntdll (0x%p)", hNtdll);
+			}
+
+			if (mrdata_lock)
+			{
+				LdrpMrdataLock = mrdata_lock;
+				DebugOutput("ResolveNtdllLocks: LdrpMrdataLock 0x%p", LdrpMrdataLock);
 			}
 			else
-				DebugOutput("YaraInit: LdrProtectMrdata pattern did not match ntdll (0x%p)", hNtdll);
+			{
+				LdrProtectMrdata = GetAddressByYara(hNtdll, "LdrProtectMrdata");
+				if (LdrProtectMrdata)
+				{
+					PVOID resolved = (PVOID)((PBYTE)LdrProtectMrdata + *(LONG*)((PBYTE)LdrProtectMrdata + 3) + 7);
+					if ((PBYTE)resolved >= ntdll_base && (PBYTE)resolved <= ntdll_end - sizeof(PVOID))
+					{
+						LdrpMrdataLock = resolved;
+						DebugOutput("LdrProtectMrdata 0x%p, LdrpMrdataLock 0x%p", LdrProtectMrdata, LdrpMrdataLock);
+					}
+					else
+						DebugOutput("YaraInit: LdrProtectMrdata at 0x%p resolved lock 0x%p outside ntdll [0x%p, 0x%p)", LdrProtectMrdata, resolved, ntdll_base, ntdll_end);
+				}
+				else
+					DebugOutput("YaraInit: LdrProtectMrdata pattern did not match ntdll (0x%p)", hNtdll);
+			}
+
+			if (dyn_lock)
+			{
+				RtlpDynamicFunctionTableLock = dyn_lock;
+				DebugOutput("ResolveNtdllLocks: RtlpDynamicFunctionTableLock 0x%p", RtlpDynamicFunctionTableLock);
+			}
 		}
 	}
 #endif

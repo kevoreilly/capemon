@@ -35,6 +35,7 @@ extern SIZE_T GetAllocationSize(PVOID Address);
 
 PVOID LdrpInvertedFunctionTableSRWLock;
 PVOID LdrpMrdataLock;
+PVOID RtlpDynamicFunctionTableLock;
 
 // length disassembler engine
 int lde(void *addr)
@@ -1283,6 +1284,10 @@ BOOL srw_lock_held()
 		// Unwinding here takes RtlpDynamicFunctionTableLock (shared) and would invert that order, deadlocking
 		// processes that register dynamic function tables (e.g. .NET JIT).
 		if (LdrpMrdataLock && *(PVOID*)LdrpMrdataLock)
+			return TRUE;
+		// RtlLookupFunctionEntry acquires RtlpDynamicFunctionTableLock shared; skip unwinding
+		// while it is held (e.g. during RtlAddFunctionTable/RtlDeleteFunctionTable) to avoid self-deadlock.
+		if (RtlpDynamicFunctionTableLock && *(PVOID*)RtlpDynamicFunctionTableLock)
 			return TRUE;
 	}
 	__except(EXCEPTION_EXECUTE_HANDLER) {

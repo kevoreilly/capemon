@@ -234,6 +234,7 @@
     <ClCompile Include="CAPE\Scylla\ProcessAccessHelp.cpp" />
     <ClCompile Include="CAPE\Scylla\StringConversion.cpp" />
     <ClCompile Include="CAPE\Scylla\SystemInformation.cpp" />
+    <ClCompile Include="CAPE\NtdllResolver.c" />
     <ClCompile Include="CAPE\Solo.c" />
     <ClCompile Include="CAPE\Trace.c" />
     <ClCompile Include="CAPE\Unpacker.c" />
@@ -442,6 +443,7 @@
     <ClInclude Include="CAPE\CAPE.h" />
     <ClInclude Include="CAPE\Debugger.h" />
     <ClInclude Include="CAPE\Injection.h" />
+    <ClInclude Include="CAPE\NtdllResolver.h" />
     <ClInclude Include="CAPE\Scylla\ApiReader.h" />
     <ClInclude Include="CAPE\Scylla\Architecture.h" />
     <ClInclude Include="CAPE\Scylla\DeviceNameResolver.h" />
