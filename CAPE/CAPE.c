@@ -721,7 +721,7 @@ PVOID GetFunctionByName(HMODULE ModuleBase, PCHAR FunctionName)
 	if (!InYaraFunctions)
 		return NULL;
 
-	SIZE_T FoundCount = 0, FuncCount = sizeof(YaraFunctions) / sizeof(YaraFunctions[0]);
+	SIZE_T FoundCount = 0, FuncCount = (sizeof(YaraFunctions) / sizeof(YaraFunctions[0])) - 1;
 	NameByAddress* results = GetAddressesByYara(ModuleBase, YaraFunctions, FuncCount, &FoundCount);
 
 	if (!results || FoundCount == 0)
@@ -732,7 +732,7 @@ PVOID GetFunctionByName(HMODULE ModuleBase, PCHAR FunctionName)
 	}
 
 	PVOID Address = NULL;
-	for (SIZE_T j = 0; j < FoundCount; j++)
+	for (SIZE_T j = 0; j < FuncCount; j++)
 		if (results[j].FunctionName && results[j].Address && !strcmp(results[j].FunctionName, FunctionName))
 		{
 			Address = results[j].Address;

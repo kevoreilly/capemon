@@ -502,9 +502,10 @@ PVOID GetAddressByYara(HMODULE ModuleBase, PCHAR FunctionName)
     NameByAddress* Results = GetAddressesByYara(ModuleBase, FunctionNames, FunctionCount, &FoundCount);
 
     PVOID FoundAddress = NULL;
-    if (Results && FoundCount > 0)
+    if (Results)
     {
-        FoundAddress = Results[0].Address;
+        if (FoundCount > 0)
+            FoundAddress = Results[0].Address;
         free(Results);
     }
 
