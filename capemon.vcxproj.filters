@@ -204,6 +204,9 @@
     <ClCompile Include="CAPE\Debugger.c">
       <Filter>Source Files\CAPE</Filter>
     </ClCompile>
+    <ClCompile Include="CAPE\Emulator.c">
+      <Filter>Source Files\CAPE</Filter>
+    </ClCompile>
     <ClCompile Include="CAPE\Output.c">
       <Filter>Source Files\CAPE</Filter>
     </ClCompile>
@@ -357,6 +360,9 @@
       <Filter>Header Files\CAPE</Filter>
     </ClInclude>
     <ClInclude Include="CAPE\Debugger.h">
+      <Filter>Header Files\CAPE</Filter>
+    </ClInclude>
+    <ClInclude Include="CAPE\Emulator.h">
       <Filter>Header Files\CAPE</Filter>
     </ClInclude>
     <ClInclude Include="CAPE\Scylla\DeviceNameResolver.h">

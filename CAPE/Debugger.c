@@ -844,58 +844,23 @@ LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo)
 		if (TraceRunning)
 			BreakOnNtContinue = TRUE;
 	}
+#ifdef DEBUG_COMMENTS
 	else if (ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION || ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION)
 	{
 		DISASM_INST instruction;
 #ifdef _WIN64
-		if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Rip) && !stricmp("rdtscp", instruction.mnemonic.p)) {
-			if (g_config.nop_rdtscp)
-			{
-				DWORD OldProtect;
-				VirtualProtect((PVOID)ExceptionInfo->ContextRecord->Rip, 3, PAGE_EXECUTE_READWRITE, &OldProtect);
-				memcpy((PVOID)ExceptionInfo->ContextRecord->Rip, "\x90\x90\x90", 3);
-				VirtualProtect((PVOID)ExceptionInfo->ContextRecord->Rip, 3, OldProtect, &OldProtect);
-			}
-			else
-			{
-				DWORD64 Timestamp = __rdtsc();
-				ExceptionInfo->ContextRecord->Rax = (DWORD)Timestamp;
-				ExceptionInfo->ContextRecord->Rdx = Timestamp >> 32;
-				ExceptionInfo->ContextRecord->Rip += instruction.size;
-			}
-#else
-		if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Eip) && !stricmp("rdtscp", instruction.mnemonic.p)) {
-			if (g_config.nop_rdtscp)
-			{
-				DWORD OldProtect;
-				VirtualProtect((PVOID)ExceptionInfo->ContextRecord->Eip, 3, PAGE_EXECUTE_READWRITE, &OldProtect);
-				memcpy((PVOID)ExceptionInfo->ContextRecord->Eip, "\x90\x90\x90", 3);
-				VirtualProtect((PVOID)ExceptionInfo->ContextRecord->Eip, 3, OldProtect, &OldProtect);
-			}
-			else
-			{
-				DWORD64 Timestamp = __rdtsc();
-				ExceptionInfo->ContextRecord->Eax = (DWORD)Timestamp;
-				ExceptionInfo->ContextRecord->Edx = Timestamp >> 32;
-				ExceptionInfo->ContextRecord->Eip += instruction.size;
-			}
-#endif
-			return EXCEPTION_CONTINUE_EXECUTION;
-		}
-#ifdef DEBUG_COMMENTS
-#ifdef _WIN64
-		else if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Rip))
+		if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Rip))
 			DebugOutput("RtlDispatchException: Unhandled privileged %s instruction at 0x%p\n", instruction.mnemonic.p, ExceptionInfo->ContextRecord->Rip);
 		else
 			DebugOutput("RtlDispatchException: Unhandled privileged instruction at 0x%p\n", ExceptionInfo->ContextRecord->Rip);
 #else
-		else if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Eip))
+		if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Eip))
 			DebugOutput("RtlDispatchException: Unhandled privileged %s instruction at 0x%p\n", instruction.mnemonic.p, ExceptionInfo->ContextRecord->Eip);
 		else
 			DebugOutput("RtlDispatchException: Unhandled privileged instruction at 0x%p\n", ExceptionInfo->ContextRecord->Eip);
 #endif
-#endif
 	}
+#endif
 	else if (ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION)
 	{
 #ifdef DEBUG_COMMENTS

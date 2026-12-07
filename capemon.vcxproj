@@ -219,6 +219,7 @@
     <ClCompile Include="CAPE\AmsiDumper.cpp" />
     <ClCompile Include="CAPE\CAPE.c" />
     <ClCompile Include="CAPE\Debugger.c" />
+    <ClCompile Include="CAPE\Emulator.c" />
     <ClCompile Include="CAPE\Injection.c" />
     <ClCompile Include="CAPE\InstrCallback.c" />
     <ClCompile Include="CAPE\Output.c" />
@@ -434,6 +435,7 @@
     <ClInclude Include="bson\bson.h" />
     <ClInclude Include="CAPE\CAPE.h" />
     <ClInclude Include="CAPE\Debugger.h" />
+    <ClInclude Include="CAPE\Emulator.h" />
     <ClInclude Include="CAPE\Injection.h" />
     <ClInclude Include="CAPE\Scylla\ApiReader.h" />
     <ClInclude Include="CAPE\Scylla\Architecture.h" />

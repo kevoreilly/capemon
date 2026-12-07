@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "config.h"
 #include "CAPE\CAPE.h"
 #include "CAPE\Debugger.h"
+#include "CAPE\Emulator.h"
 #include "CAPE\Injection.h"
 #include "CAPE\Unpacker.h"
 
@@ -718,6 +719,7 @@ HOOKDEF(NTSTATUS, WINAPI, NtTerminateProcess,
 		Pid = GetCurrentProcessId();
 		process_shutting_down = 1;
 		LOQ_ntstatus("process", "ph", "ProcessHandle", ProcessHandle, "ExitCode", ExitStatus);
+		EmulatorLogSummary();
 		log_free();
 		file_handle_terminate();
 	}
@@ -1516,7 +1518,8 @@ HOOKDEF_NOTAIL(WINAPI, RtlDispatchException,
 	}
 
 	// flush logs prior to handling of an exception without having to register a vectored exception handler
-	log_flush();
+	if (!(g_config.cpu_emulate_mask && ExceptionRecord && ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION))
+		log_flush();
 
 	return TRUE;
 }
@@ -1555,6 +1558,15 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 				return TRUE;
 			}
 		}
+	}
+
+	if (ExceptionRecord &&
+		(ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION ||
+		 ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION)) {
+		if (EmulateInstruction(ExceptionRecord, Context))
+			return TRUE;
+		if (g_config.cpu_emulate_mask && ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION)
+			log_flush();
 	}
 
 	if (g_config.log_exceptions && !((ULONG_PTR)ExceptionRecord->ExceptionAddress >= g_our_dll_base && (ULONG_PTR)ExceptionRecord->ExceptionAddress < (g_our_dll_base + g_our_dll_size)) && !(g_config.debugger && SingleStepHandler && (ExceptionRecord->ExceptionCode == EXCEPTION_SINGLE_STEP || ExceptionRecord->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION || ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION))) {

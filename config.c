@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <stdio.h>
 #include "ntapi.h"
+#include "CAPE/Emulator.h"
 #include "config.h"
 #include "misc.h"
 #include "log.h"
@@ -1277,6 +1278,16 @@ void parse_config_line(char* line)
 			g_config.nop_rdtscp = value[0] == '1';
 			if (g_config.nop_rdtscp)
 				DebugOutput("Config: RDTSCP nop enabled\n");
+		}
+		else if (!stricmp(key, "cpu-emulate")) {
+			uint64_t req = EmulatorParseConfig(value);
+			EmulatorSetRdtscpFallback(!EmulatorConfigDisablesRdtscp(value));
+			g_config.cpu_emulate_mask = EmulatorInit(req, 0);
+			if (req) {
+				char active_buf[256];
+				EmulatorFormatMask(g_config.cpu_emulate_mask, active_buf, sizeof(active_buf));
+				DebugOutput("Config: CPU instruction emulation requested (%s), active missing features: %s\n", value, active_buf);
+			}
 		}
 		else if (!stricmp(key, "procdump")) {
 			g_config.procdump = (unsigned int)strtoul(value, NULL, 10);

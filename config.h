@@ -244,6 +244,9 @@ struct _g_config {
 	// NOP RDTSCP
 	int nop_rdtscp;
 
+	// Active user-mode CPU instruction emulation bitmask (CAPE/Emulator.h EMU_FEAT_*)
+	unsigned __int64 cpu_emulate_mask;
+
 	// Adobe Reader settings
 	int pdf;
 
