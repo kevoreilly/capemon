@@ -613,7 +613,7 @@ static ULONG_PTR get_short_rel_target(unsigned char *buf)
 	return 0;
 }
 
-static int hook_api_internal(hook_t *h, int type)
+static int hook_api_internal(hook_t *h, int type, HMODULE target)
 {
 	unsigned char *addr;
 	int ret = -1;
@@ -655,12 +655,12 @@ static int hook_api_internal(hook_t *h, int type)
 	addr = h->addr;
 
 	if (addr == NULL && h->library != NULL && h->funcname != NULL) {
-		hmod = GetModuleHandleW(h->library);
+		hmod = target ? target : GetModuleHandleW(h->library);
 		/* if the DLL isn't loaded, don't bother attempting anything else */
 		if (hmod == NULL)
 			return 0;
 
-		if (module_in_exe_dir(hmod)) {
+		if (!target && module_in_exe_dir(hmod)) {
 			DebugOutput("hook_api: skipping %ws::%s - dll is in executable directory, likely side-loaded\n", h->library, h->funcname);
 			return 0;
 		}
@@ -858,7 +858,7 @@ static int hook_api_internal(hook_t *h, int type)
 			VirtualProtect(addr - hook_types[type].offset, hook_types[type].offset + hook_types[type].len, old_protect, &old_protect);
 			DebugOutput("hook_api: Trampoline creation failed for %s, retrying with HOOK_SAFEST\n", h->funcname);
 			// already holding the claim and enter_hooking(), go straight to the body
-			return hook_api_internal(h, HOOK_SAFEST);
+			return hook_api_internal(h, HOOK_SAFEST, target);
 		}
 		pipe("WARNING:Unable to create trampoline for %z, hook type %d", h->funcname, type);
 		goto restore_protect;
@@ -889,7 +889,7 @@ restore_protect:
 	return ret;
 }
 
-int hook_api(hook_t *h, int type)
+int hook_api_module(hook_t *h, int type, HMODULE target)
 {
 	int ret;
 
@@ -902,7 +902,7 @@ int hook_api(hook_t *h, int type)
 		return 0;
 
 	enter_hooking();
-	ret = hook_api_internal(h, type);
+	ret = hook_api_internal(h, type, target);
 	leave_hooking();
 
 	// The body sets is_hooked to 1 on success. On any other outcome the
@@ -912,6 +912,11 @@ int hook_api(hook_t *h, int type)
 		InterlockedExchange((volatile LONG *)&h->is_hooked, 0);
 
 	return ret;
+}
+
+int hook_api(hook_t *h, int type)
+{
+	return hook_api_module(h, type, NULL);
 }
 
 int already_hooked(void)

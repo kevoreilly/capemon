@@ -1886,30 +1886,27 @@ BOOL dll_is_hooked(const wchar_t *library)
 	return ret;
 }
 
-void set_hooks_by_export_directory(const wchar_t *exportdirectory, const wchar_t *library)
+void set_hooks_by_export_directory(const wchar_t *exportname, HMODULE module)
 {
-	unsigned int Hooked = 0;
+	if (wcsicmp(exportname, L"ntdll") && module_in_exe_dir(module)) {
+		DebugOutput("set_hooks_by_export_directory: skipping %ws at 0x%p, likely side-loaded\n", exportname, module);
+		return;
+	}
+
 	for (unsigned int i = 0; i < hooks_arraysize; i++) {
-		if (!wcsicmp((hooks+i)->library, exportdirectory)) {
-			hook_t *hook = hooks+i;
-			hook->library = library;
-			hook->exportdirectory = exportdirectory;
-			hook->addr = NULL;
-			hook->is_hooked = 0;
+		hook_t *h = hooks+i;
 
-			if (g_config.hook_range && i > g_config.hook_range)
-				break;
+		if (g_config.hook_range && i >= g_config.hook_range)
+			break;
 
-			if (!stricmp((hooks+i)->funcname, "LdrGetDllHandle"))
-				continue;
+		if (wcsicmp(h->library, exportname) || !stricmp(h->funcname, "LdrGetDllHandle"))
+			continue;
 
-			if (hook_api(hooks+i, g_config.hook_type) < 0)
-				DebugOutput("set_hooks_by_export_directory: Unable to hook %s", (hooks+i)->funcname);
-			else {
-				Hooked++;
-				//DebugOutput("set_hooks_by_export_directory: Hooked %s", (hooks+i)->funcname);
-			}
-		}
+		// re-arm an installed hook, without stealing another thread's in-progress claim
+		InterlockedCompareExchange((volatile LONG *)&h->is_hooked, 0, 1);
+
+		if (hook_api_module(h, g_config.hook_type, module) < 0)
+			DebugOutput("set_hooks_by_export_directory: Unable to hook %s", h->funcname);
 	}
 }
 
