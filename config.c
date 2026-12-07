@@ -1122,6 +1122,10 @@ void parse_config_line(char* line)
 			DebugOutput("Config: Break-on-return set to %s.", g_config.break_on_return);
 			g_config.break_on_return_set = TRUE;
 		}
+		else if (!stricmp(key, "break-on-thread")) {
+			g_config.break_on_thread = 1;
+			DebugOutput("Config: Break-on-thread enabled.");
+		}
 		else if (!stricmp(key, "trace-all")) {
 			g_config.debugger = 1;
 			g_config.trace_all = (unsigned int)strtoul(value, NULL, 10);

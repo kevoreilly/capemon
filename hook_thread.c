@@ -36,6 +36,7 @@ extern void DebugOutput(_In_ LPCTSTR lpOutputString, ...);
 extern void NtContinueHandler(PCONTEXT ThreadContext);
 extern void ProcessMessage(DWORD ProcessId, DWORD ThreadId);
 extern BOOL BreakpointsSet;
+extern BOOL BreakpointCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINTERS* ExceptionInfo);
 extern BOOL inside_hook(LPVOID Address);
 
 // With go-hooks enabled the Go runtime's async preemption (runtime.preemptM) suspends, inspects and resumes
@@ -846,6 +847,12 @@ HOOKDEF(HANDLE, WINAPI, CreateThread,
 			DebugOutput("CreateThread: Initialising breakpoints for thread %d.\n", *lpThreadId);
 #endif
 			InitNewThreadBreakpoints(*lpThreadId);
+		}
+
+		if (g_config.break_on_thread) {
+			int Register;
+			GetNextAvailableBreakpoint(*lpThreadId, &Register);
+			SetBreakpoint(Register, 0, lpStartAddress, BP_EXEC, 0, BreakpointCallback);
 		}
 
 		if (!(dwCreationFlags & CREATE_SUSPENDED)) {

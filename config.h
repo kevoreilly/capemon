@@ -302,6 +302,7 @@ struct _g_config {
 	// Enable WOW64 monitor
 	int wowmon;
 
+	int break_on_thread;
 	char *break_on_apiname;
 	char *break_on_modname;
 	char break_on_return[MAX_PATH];
