@@ -1857,7 +1857,7 @@ void set_hooks_exe(void)
 			else
 				DebugOutput("set_hooks_exe: Hooked %s at RVA 0x%x", hook->funcname, hook->rva);
 		}
-        else for (SIZE_T j = 0; j < found_count; j++) {
+        else for (SIZE_T j = 0; j < (SIZE_T)hook_count; j++) {
             if (results[j].FunctionName && results[j].Address && !strcmp(results[j].FunctionName, exe_hooks[i].funcname)) {
                 hook_t* hook = &exe_hooks[i];
                 hook->addr = results[j].Address;
