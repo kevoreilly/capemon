@@ -3250,8 +3250,7 @@ BOOL DumpRegion(PVOID Address)
 		return TRUE;
 	}
 
-	if (CapeMetaData->DumpType == UNPACKED_PE)
-		CapeMetaData->DumpType = UNPACKED_SHELLCODE;
+	CapeMetaData->DumpType = UNPACKED_SHELLCODE;
 
 	if ((SIZE_T)((PUCHAR)Address - (PUCHAR)AllocationBase) < AccessibleSize && DumpMemory(AllocationBase, AccessibleSize))
 	{
