@@ -1563,28 +1563,33 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 	if (ExceptionRecord && Context &&
 		(ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION ||
 		 ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION)) {
-		BOOL had_tf = (Context->EFlags & FL_TF) ? TRUE : FALSE;
+		DWORD orig_eflags = Context->EFlags;
+		BOOL had_tf = (orig_eflags & FL_TF) ? TRUE : FALSE;
 #ifdef _WIN64
 		ULONG_PTR prev_ip = (ULONG_PTR)Context->Rip;
 #else
 		ULONG_PTR prev_ip = (ULONG_PTR)Context->Eip;
 #endif
+		hook_thread_state_t *state = hook_thread_state();
+		BOOL softbp = state && state->softbp_stepping == (PVOID)prev_ip;
+		BOOL tracing = state && (g_config.branch_trace ? (state->step_ip != NULL) : (state->step_ip == (PVOID)prev_ip));
+
+		// Ensure EmulatorEmulateContext caps batching to 1 instruction while stepping or tracing
+		if (softbp || tracing)
+			Context->EFlags |= FL_TF;
+
 		if (EmulateInstruction(ExceptionRecord, Context)) {
 #ifdef _WIN64
 			ULONG_PTR new_ip = (ULONG_PTR)Context->Rip;
 #else
 			ULONG_PTR new_ip = (ULONG_PTR)Context->Eip;
 #endif
-			hook_thread_state_t *state = hook_thread_state();
-			BOOL softbp = state && state->softbp_stepping == (PVOID)prev_ip;
-			BOOL tracing = state && state->step_ip == (PVOID)prev_ip;
-
 			if (!softbp && !tracing && !had_tf)
 				return TRUE;
 
 			// In-place patch, or branch tracing a non-branch: nothing has been stepped yet, so re-arm
 			if (new_ip == prev_ip || (g_config.branch_trace && !softbp)) {
-				if (tracing)
+				if (tracing && SingleStepHandler)
 					SetSingleStepMode(Context, SingleStepHandler);
 				else
 					Context->EFlags |= FL_TF;
@@ -1608,6 +1613,7 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 			// The sample set TF itself
 			return CAPEExceptionDispatcher(&StepRecord, Context) ? TRUE : Old_RtlDispatchException(&StepRecord, Context);
 		}
+		Context->EFlags = orig_eflags;
 		if (g_config.cpu_emulate_mask && ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION)
 			log_flush();
 	}

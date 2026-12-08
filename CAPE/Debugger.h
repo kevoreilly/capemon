@@ -142,7 +142,6 @@ BOOL SetThreadBreakpoints(PTHREADBREAKPOINTS ThreadBreakpoints);
 BOOL SetSoftwareBreakpoint(lookup_t *BPs, LPVOID Address);
 BOOL SetSoftwareBreakpointEx(lookup_t *BPs, LPVOID Address, PVOID Callback, BOOL Persistent);
 BOOL SoftBPPendingForThread(void);
-BOOL DebuggerIsThreadSingleStepping(void);
 
 BOOL SetSingleStepMode(PCONTEXT Context, PVOID Handler);
 BOOL SetResumeFlag(PCONTEXT Context);
