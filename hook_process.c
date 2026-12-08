@@ -1563,12 +1563,18 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 	if (ExceptionRecord && Context &&
 		(ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION ||
 		 ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION)) {
-		BOOL had_tf = (Context->EFlags & FL_TF) ? TRUE : FALSE;
+		// Context->EFlags.TF may already be cleared by the time STATUS_ILLEGAL_INSTRUCTION
+		// is dispatched to user mode, so also consult per-thread CAPE single-step state.
+		DWORD orig_eflags = Context->EFlags;
+		BOOL had_tf = ((orig_eflags & FL_TF) || DebuggerIsThreadSingleStepping()) ? TRUE : FALSE;
 #ifdef _WIN64
 		ULONG_PTR prev_ip = (ULONG_PTR)Context->Rip;
 #else
 		ULONG_PTR prev_ip = (ULONG_PTR)Context->Eip;
 #endif
+		// Ensure EmulatorEmulateContext observes single-stepping and caps batching to 1 instruction
+		if (had_tf)
+			Context->EFlags |= FL_TF;
 		if (EmulateInstruction(ExceptionRecord, Context)) {
 #ifdef _WIN64
 			ULONG_PTR new_ip = (ULONG_PTR)Context->Rip;
@@ -1577,9 +1583,9 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 #endif
 			if (had_tf) {
 				if (new_ip != prev_ip && !g_config.branch_trace) {
-					// Instruction was emulated while single-stepping (TF=1): match hardware
-					// semantics by clearing TF and delivering EXCEPTION_SINGLE_STEP at the next
-					// instruction before it executes so Trace / SoftBP / SEH see every step.
+					// Instruction was emulated while single-stepping: match hardware semantics
+					// by clearing TF and delivering EXCEPTION_SINGLE_STEP at the next instruction
+					// before it executes so Trace / SoftBP / SEH see every step.
 					EXCEPTION_RECORD StepRecord;
 					memset(&StepRecord, 0, sizeof(StepRecord));
 					StepRecord.ExceptionCode = EXCEPTION_SINGLE_STEP;
@@ -1593,6 +1599,7 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 			}
 			return TRUE;
 		}
+		Context->EFlags = orig_eflags;
 		if (g_config.cpu_emulate_mask && ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION)
 			log_flush();
 	}

@@ -150,6 +150,7 @@ typedef struct _hook_thread_state_t {
 	// software breakpoint this thread disarmed and is single-stepping over (NULL = none), see Debugger.c
 	PVOID softbp_stepping;
 	BOOL softbp_chain_step;       // TF was already set when that breakpoint was hit: hand the step on afterwards
+	BOOL single_step_active;      // TRUE while this thread has CAPE single-step mode armed via SetSingleStepMode
 } hook_thread_state_t;
 
 

@@ -443,6 +443,30 @@ BOOL SoftBPPendingForThread(void)
 }
 
 //**************************************************************************************
+BOOL DebuggerIsThreadSingleStepping(void)
+//**************************************************************************************
+{
+	hook_thread_state_t *state;
+
+	if (!g_config.debugger)
+		return FALSE;
+
+	if (SoftBPPendingForThread())
+		return TRUE;
+
+	state = hook_thread_state();
+	if (!state || !state->single_step_active)
+		return FALSE;
+
+	if (!SingleStepHandler) {
+		state->single_step_active = FALSE;
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+//**************************************************************************************
 BOOL RestoreSoftwareBreakpoint(struct _EXCEPTION_POINTERS* ExceptionInfo)
 //**************************************************************************************
 {
@@ -499,6 +523,8 @@ BOOL RestoreSoftwareBreakpoint(struct _EXCEPTION_POINTERS* ExceptionInfo)
 
 	// If this thread was already single-stepping (e.g. Trace started by the breakpoint callback), hand over;
 	// otherwise clear TF for this thread only and leave the global SingleStepHandler untouched
+	if (state)
+		state->single_step_active = FALSE;
 	if (ChainStep && SingleStepHandler)
 		SingleStepHandler(ExceptionInfo);
 	else
@@ -688,6 +714,12 @@ LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo)
 				{
 					DebugOutput("CAPEExceptionFilter: Single-step on thread %d with no registered breakpoints (address 0x%p)\n", CurrentThreadId, ExceptionInfo->ExceptionRecord->ExceptionAddress);
 					return EXCEPTION_CONTINUE_SEARCH;
+				}
+
+				{
+					hook_thread_state_t *state = hook_thread_state();
+					if (state)
+						state->single_step_active = FALSE;
 				}
 
 				if (SingleStepHandler)
@@ -1740,6 +1772,11 @@ BOOL SetSingleStepMode(PCONTEXT Context, PVOID Handler)
 
 	// set the trap flag
 	Context->EFlags |= FL_TF;
+	{
+		hook_thread_state_t *state = hook_thread_state();
+		if (state)
+			state->single_step_active = TRUE;
+	}
 
 	if (g_config.branch_trace)
 	{
@@ -1765,6 +1802,11 @@ BOOL ClearSingleStepMode(PCONTEXT Context)
 
 	// Clear the trap flag & index
 	Context->EFlags &= ~FL_TF;
+	{
+		hook_thread_state_t *state = hook_thread_state();
+		if (state)
+			state->single_step_active = FALSE;
+	}
 
 	SingleStepHandler = NULL;
 
@@ -2858,6 +2900,14 @@ void NtContinueHandler(PCONTEXT ThreadContext)
 
 	if (g_config.debugger)
 	{
+		hook_thread_state_t *state = hook_thread_state();
+		if (state && state->single_step_active &&
+			(ThreadContext->ContextFlags & CONTEXT_CONTROL) &&
+			!(ThreadContext->EFlags & FL_TF))
+		{
+			state->single_step_active = FALSE;
+		}
+
 		DWORD ThreadId = GetCurrentThreadId();
 		PTHREADBREAKPOINTS ThreadBreakpoints = GetThreadBreakpoints(ThreadId);
 
