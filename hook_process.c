@@ -1563,43 +1563,51 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 	if (ExceptionRecord && Context &&
 		(ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION ||
 		 ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION)) {
-		// Context->EFlags.TF may already be cleared by the time STATUS_ILLEGAL_INSTRUCTION
-		// is dispatched to user mode, so also consult per-thread CAPE single-step state.
-		DWORD orig_eflags = Context->EFlags;
-		BOOL had_tf = ((orig_eflags & FL_TF) || DebuggerIsThreadSingleStepping()) ? TRUE : FALSE;
+		BOOL had_tf = (Context->EFlags & FL_TF) ? TRUE : FALSE;
 #ifdef _WIN64
 		ULONG_PTR prev_ip = (ULONG_PTR)Context->Rip;
 #else
 		ULONG_PTR prev_ip = (ULONG_PTR)Context->Eip;
 #endif
-		// Ensure EmulatorEmulateContext observes single-stepping and caps batching to 1 instruction
-		if (had_tf)
-			Context->EFlags |= FL_TF;
 		if (EmulateInstruction(ExceptionRecord, Context)) {
 #ifdef _WIN64
 			ULONG_PTR new_ip = (ULONG_PTR)Context->Rip;
 #else
 			ULONG_PTR new_ip = (ULONG_PTR)Context->Eip;
 #endif
-			if (had_tf) {
-				if (new_ip != prev_ip && !g_config.branch_trace) {
-					// Instruction was emulated while single-stepping: match hardware semantics
-					// by clearing TF and delivering EXCEPTION_SINGLE_STEP at the next instruction
-					// before it executes so Trace / SoftBP / SEH see every step.
-					EXCEPTION_RECORD StepRecord;
-					memset(&StepRecord, 0, sizeof(StepRecord));
-					StepRecord.ExceptionCode = EXCEPTION_SINGLE_STEP;
-					StepRecord.ExceptionAddress = (PVOID)new_ip;
-					Context->EFlags &= ~FL_TF;
-					Context->Dr6 = (Context->Dr6 & ~(DWORD_PTR)0xF) | 0x4000;
-					return CAPEExceptionDispatcher(&StepRecord, Context) ? TRUE : Old_RtlDispatchException(&StepRecord, Context);
-				}
-				// In-place patch (nop-rdtscp) or branch_trace (non-branch): keep TF armed
-				Context->EFlags |= FL_TF;
+			hook_thread_state_t *state = hook_thread_state();
+			BOOL softbp = state && state->softbp_stepping == (PVOID)prev_ip;
+			BOOL tracing = state && state->step_ip == (PVOID)prev_ip;
+
+			if (!softbp && !tracing && !had_tf)
+				return TRUE;
+
+			// In-place patch, or branch tracing a non-branch: nothing has been stepped yet, so re-arm
+			if (new_ip == prev_ip || (g_config.branch_trace && !softbp)) {
+				if (tracing)
+					SetSingleStepMode(Context, SingleStepHandler);
+				else
+					Context->EFlags |= FL_TF;
+				return TRUE;
 			}
-			return TRUE;
+
+			EXCEPTION_RECORD StepRecord;
+			memset(&StepRecord, 0, sizeof(StepRecord));
+			StepRecord.ExceptionCode = EXCEPTION_SINGLE_STEP;
+			StepRecord.ExceptionAddress = (PVOID)new_ip;
+			Context->EFlags &= ~FL_TF;
+			Context->Dr6 = (Context->Dr6 & ~(DWORD_PTR)0xF) | 0x4000;
+
+			if (softbp || tracing) {
+				// CAPE's own step: never forward it to the sample's handlers
+				state->step_ip = NULL;
+				CAPEExceptionDispatcher(&StepRecord, Context);
+				return TRUE;
+			}
+
+			// The sample set TF itself
+			return CAPEExceptionDispatcher(&StepRecord, Context) ? TRUE : Old_RtlDispatchException(&StepRecord, Context);
 		}
-		Context->EFlags = orig_eflags;
 		if (g_config.cpu_emulate_mask && ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION)
 			log_flush();
 	}
