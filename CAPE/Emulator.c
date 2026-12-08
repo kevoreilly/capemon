@@ -141,6 +141,13 @@ enum {
 	EMU_STAT_GFNI,
 	EMU_STAT_RDPID,
 	EMU_STAT_MISC,
+	EMU_STAT_SSE4A,
+	EMU_STAT_PREFETCHW,
+	EMU_STAT_CLFLUSHOPT,
+	EMU_STAT_CLWB,
+	EMU_STAT_CLZERO,
+	EMU_STAT_MWAITX,
+	EMU_STAT_RDPRU,
 	EMU_STAT_COUNT
 };
 
@@ -178,7 +185,17 @@ static const struct {
 	{ "sha_ni",      EMU_FEAT_SHA },
 	{ "gfni",        EMU_FEAT_GFNI },
 	{ "rdpid",       EMU_FEAT_RDPID },
-	{ "misc",        EMU_FEAT_MISC },
+	{ "misc",        EMU_FEAT_MISC | EMU_FEAT_CLFLUSHOPT | EMU_FEAT_CLWB },
+	{ "sse4a",       EMU_FEAT_SSE4A },
+	{ "sse4_a",      EMU_FEAT_SSE4A },
+	{ "prefetchw",   EMU_FEAT_PREFETCHW },
+	{ "3dnowprefetch", EMU_FEAT_PREFETCHW },
+	{ "clflushopt",  EMU_FEAT_CLFLUSHOPT },
+	{ "clwb",        EMU_FEAT_CLWB },
+	{ "clzero",      EMU_FEAT_CLZERO },
+	{ "mwaitx",      EMU_FEAT_MWAITX },
+	{ "monitorx",    EMU_FEAT_MWAITX },
+	{ "rdpru",       EMU_FEAT_RDPRU },
 	{ "scalar",      EMU_FEAT_SCALAR_ALL },
 	{ "xmm",         EMU_FEAT_XMM_ALL },
 	{ "all",         EMU_FEAT_ALL },
@@ -201,6 +218,22 @@ static const struct {
 	{ "raptorlake",  EMU_PROFILE_RAPTORLAKE },
 	{ "arrowlake",   EMU_PROFILE_RAPTORLAKE },
 	{ "i9",          EMU_PROFILE_RAPTORLAKE },
+	{ "k10",         EMU_PROFILE_K10 },
+	{ "barcelona",   EMU_PROFILE_K10 },
+	{ "phenom",      EMU_PROFILE_K10 },
+	{ "bulldozer",   EMU_PROFILE_BULLDOZER },
+	{ "piledriver",  EMU_PROFILE_BULLDOZER | EMU_FEAT_BMI1 },
+	{ "steamroller", EMU_PROFILE_BULLDOZER | EMU_FEAT_BMI1 },
+	{ "excavator",   EMU_PROFILE_EXCAVATOR },
+	{ "zen",         EMU_PROFILE_ZEN },
+	{ "zen1",        EMU_PROFILE_ZEN },
+	{ "zen+",        EMU_PROFILE_ZEN },
+	{ "zen2",        EMU_PROFILE_ZEN2 },
+	{ "zen3",        EMU_PROFILE_ZEN2 },
+	{ "zen4",        EMU_PROFILE_ZEN4 },
+	{ "zen5",        EMU_PROFILE_ZEN4 },
+	{ "epyc",        EMU_PROFILE_ZEN4 },
+	{ "ryzen",       EMU_PROFILE_ZEN4 },
 	{ "x86-64-v2",   EMU_PROFILE_NEHALEM },
 	{ "x86-64-v3",   EMU_PROFILE_HASWELL },
 };
@@ -210,23 +243,30 @@ static const struct {
 	uint64_t bit;
 	int stat_idx;
 } g_emu_single_feats[] = {
-	{ "sse4.1", EMU_FEAT_SSE41,  EMU_STAT_SSE41 },
-	{ "sse4.2", EMU_FEAT_SSE42,  EMU_STAT_SSE42 },
-	{ "popcnt", EMU_FEAT_POPCNT, EMU_STAT_POPCNT },
-	{ "crc32",  EMU_FEAT_CRC32,  EMU_STAT_CRC32 },
-	{ "rdtscp", EMU_FEAT_RDTSCP, EMU_STAT_RDTSCP },
-	{ "aes",    EMU_FEAT_AES,    EMU_STAT_AES },
-	{ "pclmul", EMU_FEAT_PCLMUL, EMU_STAT_PCLMUL },
-	{ "rdrand", EMU_FEAT_RDRAND, EMU_STAT_RDRAND },
-	{ "movbe",  EMU_FEAT_MOVBE,  EMU_STAT_MOVBE },
-	{ "bmi1",   EMU_FEAT_BMI1,   EMU_STAT_BMI1 },
-	{ "bmi2",   EMU_FEAT_BMI2,   EMU_STAT_BMI2 },
-	{ "adx",    EMU_FEAT_ADX,    EMU_STAT_ADX },
-	{ "rdseed", EMU_FEAT_RDSEED, EMU_STAT_RDSEED },
-	{ "sha",    EMU_FEAT_SHA,    EMU_STAT_SHA },
-	{ "gfni",   EMU_FEAT_GFNI,   EMU_STAT_GFNI },
-	{ "rdpid",  EMU_FEAT_RDPID,  EMU_STAT_RDPID },
-	{ "misc",   EMU_FEAT_MISC,   EMU_STAT_MISC },
+	{ "sse4.1",     EMU_FEAT_SSE41,      EMU_STAT_SSE41 },
+	{ "sse4.2",     EMU_FEAT_SSE42,      EMU_STAT_SSE42 },
+	{ "sse4a",      EMU_FEAT_SSE4A,      EMU_STAT_SSE4A },
+	{ "popcnt",     EMU_FEAT_POPCNT,     EMU_STAT_POPCNT },
+	{ "crc32",      EMU_FEAT_CRC32,      EMU_STAT_CRC32 },
+	{ "rdtscp",     EMU_FEAT_RDTSCP,     EMU_STAT_RDTSCP },
+	{ "aes",        EMU_FEAT_AES,        EMU_STAT_AES },
+	{ "pclmul",     EMU_FEAT_PCLMUL,     EMU_STAT_PCLMUL },
+	{ "rdrand",     EMU_FEAT_RDRAND,     EMU_STAT_RDRAND },
+	{ "movbe",      EMU_FEAT_MOVBE,      EMU_STAT_MOVBE },
+	{ "bmi1",       EMU_FEAT_BMI1,       EMU_STAT_BMI1 },
+	{ "bmi2",       EMU_FEAT_BMI2,       EMU_STAT_BMI2 },
+	{ "adx",        EMU_FEAT_ADX,        EMU_STAT_ADX },
+	{ "rdseed",     EMU_FEAT_RDSEED,     EMU_STAT_RDSEED },
+	{ "sha",        EMU_FEAT_SHA,        EMU_STAT_SHA },
+	{ "gfni",       EMU_FEAT_GFNI,       EMU_STAT_GFNI },
+	{ "rdpid",      EMU_FEAT_RDPID,      EMU_STAT_RDPID },
+	{ "prefetchw",  EMU_FEAT_PREFETCHW,  EMU_STAT_PREFETCHW },
+	{ "clflushopt", EMU_FEAT_CLFLUSHOPT, EMU_STAT_CLFLUSHOPT },
+	{ "clwb",       EMU_FEAT_CLWB,       EMU_STAT_CLWB },
+	{ "clzero",     EMU_FEAT_CLZERO,     EMU_STAT_CLZERO },
+	{ "mwaitx",     EMU_FEAT_MWAITX,     EMU_STAT_MWAITX },
+	{ "rdpru",      EMU_FEAT_RDPRU,      EMU_STAT_RDPRU },
+	{ "misc",       EMU_FEAT_MISC,       EMU_STAT_MISC },
 };
 
 static inline int emu_ascii_tolower(int c)
@@ -376,9 +416,10 @@ uint64_t EmulatorDetectHostFeatures(void)
 		if (regs[1] & (1 << 29)) host |= EMU_FEAT_SHA;
 		if (regs[2] & (1 << 8))  host |= EMU_FEAT_GFNI;
 		if (regs[2] & (1 << 22)) host |= EMU_FEAT_RDPID;
-		/* Mark MISC natively supported only if all misc instructions are present */
-		if ((regs[1] & (1 << 23)) && (regs[1] & (1 << 24)) &&
-			(regs[2] & (1 << 5)) && (regs[2] & (1 << 25)) &&
+		if (regs[1] & (1 << 23)) host |= EMU_FEAT_CLFLUSHOPT;
+		if (regs[1] & (1 << 24)) host |= EMU_FEAT_CLWB;
+		/* Mark MISC natively supported only if all Intel misc instructions are present */
+		if ((regs[2] & (1 << 5)) && (regs[2] & (1 << 25)) &&
 			(regs[2] & (1 << 27)) && (regs[2] & (1 << 28)) &&
 			(regs[3] & (1 << 14)))
 			host |= EMU_FEAT_MISC;
@@ -388,7 +429,15 @@ uint64_t EmulatorDetectHostFeatures(void)
 	max_ext = (unsigned int)regs[0];
 	if (max_ext >= 0x80000001U) {
 		emu_cpuidex(regs, (int)0x80000001U, 0);
+		if (regs[2] & (1 << 6))  host |= EMU_FEAT_SSE4A;
+		if (regs[2] & (1 << 8))  host |= EMU_FEAT_PREFETCHW;
+		if (regs[2] & (1 << 29)) host |= EMU_FEAT_MWAITX;
 		if (regs[3] & (1 << 27)) host |= EMU_FEAT_RDTSCP;
+	}
+	if (max_ext >= 0x80000008U) {
+		emu_cpuidex(regs, (int)0x80000008U, 0);
+		if (regs[1] & (1 << 0))  host |= EMU_FEAT_CLZERO;
+		if (regs[1] & (1 << 4))  host |= EMU_FEAT_RDPRU;
 	}
 
 	return host;
@@ -1266,6 +1315,7 @@ static int emu_rdpid(PCONTEXT ctx, const ZydisDecodedInstruction *insn, const Zy
 
 static int emu_misc(PCONTEXT ctx, const ZydisDecodedInstruction *insn, const ZydisDecodedOperand *ops)
 {
+	int stat_idx = EMU_STAT_MISC;
 	switch (insn->mnemonic) {
 	case ZYDIS_MNEMONIC_CLFLUSHOPT:
 	case ZYDIS_MNEMONIC_CLWB: {
@@ -1273,9 +1323,10 @@ static int emu_misc(PCONTEXT ctx, const ZydisDecodedInstruction *insn, const Zyd
 		uint8_t dummy = 0;
 		if (!emu_calc_mem_ea(ctx, insn, &ops[0], &ea))
 			return 0;
-		/* Intel SDM: CLFLUSHOPT/CLWB fault (#PF) on unmapped memory */
+		/* Intel SDM / AMD APM: CLFLUSHOPT/CLWB fault (#PF) on unmapped memory */
 		if (!emu_mem_read(ea, &dummy, 1))
 			return 0;
+		stat_idx = (insn->mnemonic == ZYDIS_MNEMONIC_CLFLUSHOPT) ? EMU_STAT_CLFLUSHOPT : EMU_STAT_CLWB;
 		break;
 	}
 	case ZYDIS_MNEMONIC_CLDEMOTE: {
@@ -1283,6 +1334,48 @@ static int emu_misc(PCONTEXT ctx, const ZydisDecodedInstruction *insn, const Zyd
 		/* Intel SDM: CLDEMOTE is a non-faulting cache hint */
 		if (!emu_calc_mem_ea(ctx, insn, &ops[0], &ea))
 			return 0;
+		break;
+	}
+	case ZYDIS_MNEMONIC_PREFETCHW: {
+		uintptr_t ea = 0;
+		/* AMD APM / Intel SDM: PREFETCHW is a non-faulting cache hint */
+		if (!emu_calc_mem_ea(ctx, insn, &ops[0], &ea))
+			return 0;
+		stat_idx = EMU_STAT_PREFETCHW;
+		break;
+	}
+	case ZYDIS_MNEMONIC_CLZERO: {
+		uint64_t addr = 0;
+		uint8_t zeros[64];
+		if (!emu_read_scalar_op(ctx, insn, &ops[0], &addr))
+			return 0;
+		/* AMD APM: CLZERO clears the 64-byte cache line containing rAX (masked to 64B boundary) */
+		memset(zeros, 0, sizeof(zeros));
+		if (!emu_mem_write((uintptr_t)(addr & ~63ULL), zeros, sizeof(zeros)))
+			return 0;
+		stat_idx = EMU_STAT_CLZERO;
+		break;
+	}
+	case ZYDIS_MNEMONIC_MONITORX:
+	case ZYDIS_MNEMONIC_MWAITX:
+		/* AMD APM: user-mode monitor/wait; exit immediately to avoid sandbox stalls */
+		stat_idx = EMU_STAT_MWAITX;
+		break;
+	case ZYDIS_MNEMONIC_RDPRU: {
+		uint64_t ecx = 0;
+		uint64_t val = 0;
+		emu_read_gpr(ctx, ZYDIS_REGISTER_ECX, &ecx);
+		/* AMD APM: ECX=0 -> MPERF, ECX=1 -> APERF; unrecognized ECX returns 0 */
+		if (ecx == 0 || ecx == 1)
+			val = emu_rdtsc();
+#if EMU_IS64
+		ctx->Rax = (uint32_t)val;
+		ctx->Rdx = (uint32_t)(val >> 32);
+#else
+		ctx->Eax = (uint32_t)val;
+		ctx->Edx = (uint32_t)(val >> 32);
+#endif
+		stat_idx = EMU_STAT_RDPRU;
 		break;
 	}
 	case ZYDIS_MNEMONIC_SERIALIZE:
@@ -1322,7 +1415,7 @@ static int emu_misc(PCONTEXT ctx, const ZydisDecodedInstruction *insn, const Zyd
 	default:
 		return 0;
 	}
-	InterlockedIncrement(&g_emu_counts[EMU_STAT_MISC]);
+	InterlockedIncrement(&g_emu_counts[stat_idx]);
 	return 1;
 }
 
@@ -2334,6 +2427,78 @@ static int emu_sse42_xmm(PCONTEXT ctx, const ZydisDecodedInstruction *insn, cons
 	}
 }
 
+static int emu_sse4a(PCONTEXT ctx, const ZydisDecodedInstruction *insn, const ZydisDecodedOperand *ops)
+{
+	switch (insn->mnemonic) {
+	case ZYDIS_MNEMONIC_EXTRQ: {
+		EMU_XMM dst, ctrl;
+		unsigned int len, idx;
+		uint64_t extracted;
+		if (!emu_read_xmm_op(ctx, insn, &ops[0], &dst))
+			return 0;
+		if (insn->operand_count_visible == 3) {
+			len = (unsigned int)(ops[1].imm.value.u & 0x3FU);
+			idx = (unsigned int)(ops[2].imm.value.u & 0x3FU);
+		} else if (insn->operand_count_visible == 2) {
+			if (!emu_read_xmm_op(ctx, insn, &ops[1], &ctrl))
+				return 0;
+			len = (unsigned int)(ctrl.u8[0] & 0x3FU);
+			idx = (unsigned int)(ctrl.u8[1] & 0x3FU);
+		} else {
+			return 0;
+		}
+		if (len == 0)
+			len = 64;
+		extracted = dst.u64[0] >> idx;
+		if (len < 64)
+			extracted &= (1ULL << len) - 1ULL;
+		dst.u64[0] = extracted;
+		if (!emu_write_xmm_op(ctx, insn, &ops[0], &dst))
+			return 0;
+		break;
+	}
+	case ZYDIS_MNEMONIC_INSERTQ: {
+		EMU_XMM dst, src;
+		unsigned int len, idx;
+		uint64_t field_mask, shifted_mask;
+		if (!emu_read_xmm_op(ctx, insn, &ops[0], &dst) ||
+			!emu_read_xmm_op(ctx, insn, &ops[1], &src))
+			return 0;
+		if (insn->operand_count_visible == 4) {
+			len = (unsigned int)(ops[2].imm.value.u & 0x3FU);
+			idx = (unsigned int)(ops[3].imm.value.u & 0x3FU);
+		} else if (insn->operand_count_visible == 2) {
+			len = (unsigned int)(src.u8[8] & 0x3FU);
+			idx = (unsigned int)(src.u8[9] & 0x3FU);
+		} else {
+			return 0;
+		}
+		if (len == 0)
+			len = 64;
+		field_mask = (len == 64) ? ~0ULL : ((1ULL << len) - 1ULL);
+		shifted_mask = field_mask << idx;
+		dst.u64[0] = (dst.u64[0] & ~shifted_mask) | ((src.u64[0] & field_mask) << idx);
+		if (!emu_write_xmm_op(ctx, insn, &ops[0], &dst))
+			return 0;
+		break;
+	}
+	case ZYDIS_MNEMONIC_MOVNTSD:
+	case ZYDIS_MNEMONIC_MOVNTSS: {
+		EMU_XMM src;
+		if (!emu_read_xmm_op(ctx, insn, &ops[1], &src))
+			return 0;
+		if (!emu_write_xmm_op(ctx, insn, &ops[0], &src))
+			return 0;
+		break;
+	}
+	default:
+		return 0;
+	}
+
+	InterlockedIncrement(&g_emu_counts[EMU_STAT_SSE4A]);
+	return 1;
+}
+
 /* ============================================================================
  * Top-Level Dispatch, Decode Cache & Batch Lookahead
  * ========================================================================== */
@@ -2351,7 +2516,7 @@ typedef struct _EMU_CACHE_SLOT {
 	uint8_t op_width;
 	uint8_t op_count;
 	uint8_t raw[15];
-	ZydisDecodedOperand ops[3];
+	ZydisDecodedOperand ops[4];
 } EMU_CACHE_SLOT;
 
 static EMU_CACHE_SLOT g_emu_cache[EMU_DECODE_CACHE_SIZE];
@@ -2426,8 +2591,20 @@ static uint64_t emu_feature_for_insn(const ZydisDecodedInstruction *insn)
 			insn->mnemonic == ZYDIS_MNEMONIC_PCMPISTRM)
 			return EMU_FEAT_SSE42;
 		return EMU_FEAT_SSE41;
+	case ZYDIS_ISA_EXT_SSE4A:
+		return EMU_FEAT_SSE4A;
+	case ZYDIS_ISA_EXT_AMD3DNOW_PREFETCH:
+		return (insn->mnemonic == ZYDIS_MNEMONIC_PREFETCHW) ? EMU_FEAT_PREFETCHW : 0;
 	case ZYDIS_ISA_EXT_CLFLUSHOPT:
+		return EMU_FEAT_CLFLUSHOPT;
 	case ZYDIS_ISA_EXT_CLWB:
+		return EMU_FEAT_CLWB;
+	case ZYDIS_ISA_EXT_CLZERO:
+		return EMU_FEAT_CLZERO;
+	case ZYDIS_ISA_EXT_MONITORX:
+		return EMU_FEAT_MWAITX;
+	case ZYDIS_ISA_EXT_RDPRU:
+		return EMU_FEAT_RDPRU;
 	case ZYDIS_ISA_EXT_CLDEMOTE:
 	case ZYDIS_ISA_EXT_SERIALIZE:
 	case ZYDIS_ISA_EXT_WAITPKG:
@@ -2459,7 +2636,7 @@ static int emu_cache_lookup(uintptr_t ip, const uint8_t *code, size_t nbytes,
 		return 0;
 	len = slot->length;
 	op_count = slot->op_count;
-	if (len == 0 || len > nbytes || op_count > 3)
+	if (len == 0 || len > nbytes || op_count > 4)
 		return 0;
 	/* Verify exact instruction bytes so self-modifying/JIT code is never stale */
 	if (memcmp(code, slot->raw, len) != 0)
@@ -2470,6 +2647,7 @@ static int emu_cache_lookup(uintptr_t ip, const uint8_t *code, size_t nbytes,
 	insn_out->length = len;
 	insn_out->address_width = slot->addr_width;
 	insn_out->operand_width = slot->op_width;
+	insn_out->operand_count_visible = op_count;
 	if (op_count > 0)
 		memcpy(ops_out, slot->ops, (size_t)op_count * sizeof(ops_out[0]));
 
@@ -2484,7 +2662,7 @@ static void emu_cache_store(uintptr_t ip, const uint8_t *code, uint64_t feat,
 	EMU_CACHE_SLOT *slot = &g_emu_cache[emu_cache_index(ip)];
 	LONG s;
 
-	if (insn->length == 0 || insn->length > 15 || insn->operand_count_visible > 3)
+	if (insn->length == 0 || insn->length > 15 || insn->operand_count_visible > 4)
 		return;
 
 	s = emu_atomic_load_acq(&slot->seq);
@@ -2531,6 +2709,12 @@ static int emu_dispatch_one(PCONTEXT Context, uint64_t feat,
 	case EMU_FEAT_RDPID:
 		return emu_rdpid(Context, insn, ops);
 	case EMU_FEAT_MISC:
+	case EMU_FEAT_PREFETCHW:
+	case EMU_FEAT_CLFLUSHOPT:
+	case EMU_FEAT_CLWB:
+	case EMU_FEAT_CLZERO:
+	case EMU_FEAT_MWAITX:
+	case EMU_FEAT_RDPRU:
 		return emu_misc(Context, insn, ops);
 	case EMU_FEAT_AES:
 		return emu_aes(Context, insn, ops);
@@ -2544,6 +2728,8 @@ static int emu_dispatch_one(PCONTEXT Context, uint64_t feat,
 		return emu_sse41(Context, insn, ops);
 	case EMU_FEAT_SSE42:
 		return emu_sse42_xmm(Context, insn, ops);
+	case EMU_FEAT_SSE4A:
+		return emu_sse4a(Context, insn, ops);
 	default:
 		return 0;
 	}
