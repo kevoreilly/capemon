@@ -63,7 +63,9 @@ static void emu_memory_barrier(void)
 #define EFLAG_AF 0x0010U
 #define EFLAG_ZF 0x0040U
 #define EFLAG_SF 0x0080U
+#define EFLAG_TF 0x0100U
 #define EFLAG_OF 0x0800U
+#define EFLAG_RF 0x00010000U
 #define EFLAG_ARITH_MASK (EFLAG_CF | EFLAG_PF | EFLAG_AF | EFLAG_ZF | EFLAG_SF | EFLAG_OF)
 
 typedef union _EMU_XMM {
@@ -2634,12 +2636,15 @@ BOOL EmulatorEmulateContext(PCONTEXT Context)
 	const ZydisDecoder *decoder;
 	int max_steps = EMU_MAX_BATCH;
 	int emulated = 0;
+	uint32_t had_tf;
 
 	if (!Context || !g_emu_active_mask)
 		return FALSE;
 
+	had_tf = Context->EFlags & EFLAG_TF;
+
 	/* Never batch across single-step (TF) or active hardware breakpoints (Dr0..Dr3) */
-	if (Context->EFlags & 0x100U)
+	if (had_tf)
 		max_steps = 1;
 	else if ((Context->ContextFlags & CONTEXT_DEBUG_REGISTERS) && (Context->Dr7 & 0xFFU))
 		max_steps = 1;
@@ -2651,7 +2656,16 @@ BOOL EmulatorEmulateContext(PCONTEXT Context)
 		emulated++;
 	}
 
-	return emulated > 0 ? TRUE : FALSE;
+	if (emulated > 0) {
+		/* Per Intel SDM Vol 3A 17.3.1.1, RF is cleared once an instruction completes
+		 * so a hardware execution breakpoint on the next instruction is not suppressed. */
+		Context->EFlags &= ~EFLAG_RF;
+		if (had_tf)
+			Context->EFlags |= EFLAG_TF;
+		return TRUE;
+	}
+
+	return FALSE;
 }
 
 #ifndef CAPEMON_EMU_HOST_TEST
@@ -2730,6 +2744,7 @@ BOOL EmulateInstruction(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Context)
 			Context->Ecx = 0;
 			Context->Eip += 3;
 #endif
+			Context->EFlags &= ~EFLAG_RF;
 			InterlockedIncrement(&g_emu_counts[EMU_STAT_RDTSCP]);
 			return TRUE;
 		}

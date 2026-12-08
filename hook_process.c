@@ -1560,11 +1560,39 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 		}
 	}
 
-	if (ExceptionRecord &&
+	if (ExceptionRecord && Context &&
 		(ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION ||
 		 ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION)) {
-		if (EmulateInstruction(ExceptionRecord, Context))
+		BOOL had_tf = (Context->EFlags & FL_TF) ? TRUE : FALSE;
+#ifdef _WIN64
+		ULONG_PTR prev_ip = (ULONG_PTR)Context->Rip;
+#else
+		ULONG_PTR prev_ip = (ULONG_PTR)Context->Eip;
+#endif
+		if (EmulateInstruction(ExceptionRecord, Context)) {
+#ifdef _WIN64
+			ULONG_PTR new_ip = (ULONG_PTR)Context->Rip;
+#else
+			ULONG_PTR new_ip = (ULONG_PTR)Context->Eip;
+#endif
+			if (had_tf) {
+				if (new_ip != prev_ip && !g_config.branch_trace) {
+					// Instruction was emulated while single-stepping (TF=1): match hardware
+					// semantics by clearing TF and delivering EXCEPTION_SINGLE_STEP at the next
+					// instruction before it executes so Trace / SoftBP / SEH see every step.
+					EXCEPTION_RECORD StepRecord;
+					memset(&StepRecord, 0, sizeof(StepRecord));
+					StepRecord.ExceptionCode = EXCEPTION_SINGLE_STEP;
+					StepRecord.ExceptionAddress = (PVOID)new_ip;
+					Context->EFlags &= ~FL_TF;
+					Context->Dr6 = (Context->Dr6 & ~(DWORD_PTR)0xF) | 0x4000;
+					return CAPEExceptionDispatcher(&StepRecord, Context) ? TRUE : Old_RtlDispatchException(&StepRecord, Context);
+				}
+				// In-place patch (nop-rdtscp) or branch_trace (non-branch): keep TF armed
+				Context->EFlags |= FL_TF;
+			}
 			return TRUE;
+		}
 		if (g_config.cpu_emulate_mask && ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION)
 			log_flush();
 	}

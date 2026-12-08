@@ -59,6 +59,23 @@ extern SIZE_T DumpSize;
 
 static BOOLEAN api_rate_cap_set;
 
+static BOOL reading_config = FALSE;
+
+static void apply_cpu_emulate_config(void)
+{
+	uint64_t req = EmulatorParseConfig(g_config.cpu_emulate);
+	EmulatorSetRdtscpFallback(!EmulatorConfigDisablesRdtscp(g_config.cpu_emulate));
+	g_config.cpu_emulate_mask = EmulatorInit(req, 0);
+	if (req) {
+		char active_buf[256];
+		EmulatorFormatMask(g_config.cpu_emulate_mask, active_buf, sizeof(active_buf));
+		DebugOutput("Config: CPU instruction emulation (%s), active missing features: %s\n", g_config.cpu_emulate, active_buf);
+	}
+	else {
+		DebugOutput("Config: CPU instruction emulation disabled (%s)\n", g_config.cpu_emulate);
+	}
+}
+
 void parse_config_line(char* line)
 {
 	unsigned int i;
@@ -1280,14 +1297,9 @@ void parse_config_line(char* line)
 				DebugOutput("Config: RDTSCP nop enabled\n");
 		}
 		else if (!stricmp(key, "cpu-emulate")) {
-			uint64_t req = EmulatorParseConfig(value);
-			EmulatorSetRdtscpFallback(!EmulatorConfigDisablesRdtscp(value));
-			g_config.cpu_emulate_mask = EmulatorInit(req, 0);
-			if (req) {
-				char active_buf[256];
-				EmulatorFormatMask(g_config.cpu_emulate_mask, active_buf, sizeof(active_buf));
-				DebugOutput("Config: CPU instruction emulation requested (%s), active missing features: %s\n", value, active_buf);
-			}
+			strncpy_s(g_config.cpu_emulate, _countof(g_config.cpu_emulate), value, _TRUNCATE);
+			if (!reading_config)
+				apply_cpu_emulate_config();
 		}
 		else if (!stricmp(key, "procdump")) {
 			g_config.procdump = (unsigned int)strtoul(value, NULL, 10);
@@ -1615,6 +1627,7 @@ void read_config(void)
 	g_config.go_hooks = 0;
 	g_config.watchdog = 0;
 	g_config.watchdog_interval = 5000;
+	strncpy_s(g_config.cpu_emulate, _countof(g_config.cpu_emulate), "auto", _TRUNCATE);
 
 	StepLimit = SINGLE_STEP_LIMIT;
 
@@ -1652,6 +1665,7 @@ void read_config(void)
 	}
 
 	if (fp) {
+		reading_config = TRUE;
 		memset(buf, 0, sizeof(buf));
 		while (fgets(buf, sizeof(buf), fp) != NULL) {
 			// cut off the newline
@@ -1662,6 +1676,7 @@ void read_config(void)
 
 			parse_config_line(buf);
 		}
+		reading_config = FALSE;
 	}
 	else g_config.standalone = 1;
 
@@ -1679,6 +1694,8 @@ void read_config(void)
 
 	if (fp)
 		fclose(fp);
+
+	apply_cpu_emulate_config();
 
 	if (g_config.tlsdump) {
 		g_config.syscall = 0;
