@@ -1467,7 +1467,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 		if (__argc < 5)
 		{
 			DebugOutput("Loader: Error - too few arguments for injection (%d)\n", __argc);
-			return 0;
+			return 2;
 		}
 
 		ProcessId = atoi(__argv[2]);
@@ -1488,12 +1488,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
 		ret = InjectDll(ProcessId, ThreadId, DllName);
 
-		if (ret >= 0)
+		if (ret > 0)
+		{
 			DebugOutput("Successfully injected DLL %s.\n", __argv[4]);
-		else
-			DebugOutput("Failed to inject DLL %s.\n", __argv[4]);
-
-		return ret;
+			return 1;
+		}
+		DebugOutput("Failed to inject DLL %s.\n", __argv[4]);
+		return 2;
 	}
 	else if (!strcmp(__argv[1], "load") || !strcmp(__argv[1], "snaps"))
 	{
