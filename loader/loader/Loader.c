@@ -19,9 +19,11 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 #include "Loader.h"
 #include <tlhelp32.h>
 #include <strsafe.h>
+#include <sddl.h>
 #include "Shlwapi.h"
 
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "advapi32.lib")
 #pragma warning(push )
 #pragma warning(disable : 4996)
 
@@ -138,22 +140,109 @@ void pipe(char* Buffer, SIZE_T Length)
 	return;
 }
 
-int CopyConfig(DWORD ProcessId, char *DllName)
+static BOOL IsDriveQualifiedLocalPathA(const char *Path)
 {
-	char config_fname[MAX_PATH], analyzer_path[MAX_PATH], system_fname[MAX_PATH];
+	return Path != NULL &&
+		((Path[0] >= 'A' && Path[0] <= 'Z') || (Path[0] >= 'a' && Path[0] <= 'z')) &&
+		Path[1] == ':' &&
+		(Path[2] == '\\' || Path[2] == '/');
+}
+
+static int BuildMonitorConfigPath(const char *DllName, const char *FileName, BOOL RequireAbsolute, char *OutPath, size_t OutSize)
+{
+	char normalized_path[MAX_PATH];
+	char full_path[MAX_PATH];
+	char *p, *last_sep;
+	DWORD full_len;
+
+	if (DllName == NULL || DllName[0] == '\0' || FileName == NULL || FileName[0] == '\0' || OutPath == NULL || OutSize == 0)
+		return 0;
+
+	ZeroMemory(normalized_path, sizeof(normalized_path));
+	if (strncpy_s(normalized_path, sizeof(normalized_path), DllName, _TRUNCATE) != 0)
+		return 0;
+
+	// Normalize forward slashes to backslashes before validating and canonicalizing.
+	for (p = normalized_path; *p != '\0'; p++)
+	{
+		if (*p == '/')
+			*p = '\\';
+	}
+
+	// Reject UNC / device paths ("\\..."), drive-less rooted paths ("\..."),
+	// and drive-relative paths ("C:dir\...").
+	if (normalized_path[0] == '\\')
+		return 0;
+	if (normalized_path[1] == ':' && normalized_path[2] != '\\')
+		return 0;
+
+	if (RequireAbsolute)
+	{
+		if (!IsDriveQualifiedLocalPathA(normalized_path))
+			return 0;
+	}
+	else
+	{
+		// Preserve backwards compatibility for relative DLL paths with an explicit
+		// directory separator (e.g., ".\capemon.dll") in ReadConfig while refusing
+		// bare filenames that would implicitly fall back to CWD.
+		if (strchr(normalized_path, '\\') == NULL)
+			return 0;
+	}
+
+	// Reject trailing "." or ".." filename segments before canonicalization.
+	{
+		const char *raw_sep = strrchr(normalized_path, '\\');
+		const char *base_name = (raw_sep != NULL) ? (raw_sep + 1) : normalized_path;
+		if (base_name[0] == '\0' || strcmp(base_name, ".") == 0 || strcmp(base_name, "..") == 0)
+			return 0;
+	}
+
+	// Canonicalize (resolving relative and ".." segments) and verify the resolved
+	// path is a strictly drive-qualified local path (blocks UNC working dirs).
+	full_len = GetFullPathNameA(normalized_path, (DWORD)sizeof(full_path), full_path, NULL);
+	if (full_len == 0 || full_len >= sizeof(full_path) || !IsDriveQualifiedLocalPathA(full_path))
+		return 0;
+
+	last_sep = strrchr(full_path, '\\');
+	if (last_sep == NULL || last_sep < full_path + 2 || *(last_sep + 1) == '\0')
+		return 0;
+
+	// Preserve the trailing backslash only for drive roots (e.g., "C:\").
+	if (last_sep == full_path + 2)
+		*(last_sep + 1) = '\0';
+	else
+		*last_sep = '\0';
+
+	{
+		size_t len = strlen(full_path);
+		const char *sep = (full_path[len - 1] == '\\') ? "" : "\\";
+		if (_snprintf_s(OutPath, OutSize, _TRUNCATE, "%s%s%s", full_path, sep, FileName) < 0)
+			return 0;
+	}
+
+	return 1;
+}
+
+int CopyConfig(DWORD ProcessId, const char *DllName)
+{
+	char config_fname[MAX_PATH], system_fname[MAX_PATH], pid_ini[32];
 	FILE *fp;
 
-	// look for the config in monitor directory
-	strncpy(analyzer_path, DllName, strlen(DllName));
-	PathRemoveFileSpec(analyzer_path); // remove filename
-	snprintf(config_fname, MAX_PATH, "%s\\%u.ini", analyzer_path, ProcessId);
+	if (_snprintf_s(pid_ini, sizeof(pid_ini), _TRUNCATE, "%u.ini", ProcessId) < 0)
+		return 0;
+
+	// look for the config in monitor directory (require absolute path for PPL CopyConfig)
+	if (!BuildMonitorConfigPath(DllName, pid_ini, TRUE, config_fname, sizeof(config_fname)))
+		return 0;
 
 	fp = fopen(config_fname, "r");
 
 	// for debugging purposes
 	if (fp == NULL) {
 		memset(config_fname, 0, sizeof(config_fname));
-		snprintf(config_fname, MAX_PATH, "%s\\config.ini", analyzer_path);
+		if (!BuildMonitorConfigPath(DllName, "config.ini", TRUE, config_fname, sizeof(config_fname)))
+			return 0;
 		fp = fopen(config_fname, "r");
 		if (fp == NULL)
 			return 0;
@@ -180,24 +269,27 @@ int CopyConfig(DWORD ProcessId, char *DllName)
 	return 1;
 }
 
-int ReadConfig(DWORD ProcessId, char *DllName)
+int ReadConfig(DWORD ProcessId, const char *DllName)
 {
-	char Buffer[MAX_PATH], config_fname[MAX_PATH], analyzer_path[MAX_PATH];
+	char Buffer[MAX_PATH], config_fname[MAX_PATH], pid_ini[32];
 	FILE *fp;
 	unsigned int i;
 	SIZE_T Length;
 
+	if (_snprintf_s(pid_ini, sizeof(pid_ini), _TRUNCATE, "%u.ini", ProcessId) < 0)
+		return 0;
+
 	// look for the config in monitor directory
-	strncpy(analyzer_path, DllName, strlen(DllName));
-	PathRemoveFileSpec(analyzer_path); // remove filename
-	snprintf(config_fname, MAX_PATH, "%s\\%u.ini", analyzer_path, ProcessId);
+	if (!BuildMonitorConfigPath(DllName, pid_ini, FALSE, config_fname, sizeof(config_fname)))
+		return 0;
 
 	fp = fopen(config_fname, "r");
 
 	// for debugging purposes
 	if (fp == NULL) {
 		memset(config_fname, 0, sizeof(config_fname));
-		snprintf(config_fname, MAX_PATH, "%s\\config.ini", analyzer_path);
+		if (!BuildMonitorConfigPath(DllName, "config.ini", FALSE, config_fname, sizeof(config_fname)))
+			return 0;
 		fp = fopen(config_fname, "r");
 		if (fp == NULL)
 			return 0;
@@ -1184,6 +1276,473 @@ out:
 	return RetVal;
 }
 
+#define PPLINJECT_MUTEX_TIMEOUT_MS 30000
+#define PPLINJECT_WAIT_TIMEOUT_MS  25000
+
+static int AcquirePPLinjectMutex(
+	int ProcessId,
+	DWORD VolumeSerial,
+	SECURITY_ATTRIBUTES *SecAttr,
+	HANDLE *OutBoundaryDesc,
+	HANDLE *OutPrivateNs,
+	HANDLE *OutMutex)
+{
+	BYTE AdminSid[SECURITY_MAX_SID_SIZE];
+	DWORD SidSize = sizeof(AdminSid);
+	char BoundaryName[64];
+	char AliasName[64];
+	char MutexName[128];
+	HANDLE BoundaryDesc = NULL;
+	HANDLE PrivateNs = NULL;
+	HANDLE MutexHandle = NULL;
+	int Attempt;
+
+	*OutBoundaryDesc = NULL;
+	*OutPrivateNs = NULL;
+	*OutMutex = NULL;
+
+	if (_snprintf_s(BoundaryName, sizeof(BoundaryName), _TRUNCATE, "WinSyncBnd_%08lx", (unsigned long)VolumeSerial) < 0 ||
+		_snprintf_s(AliasName, sizeof(AliasName), _TRUNCATE, "WinSyncNs_%lu", (unsigned long)GetCurrentThreadId()) < 0 ||
+		_snprintf_s(MutexName, sizeof(MutexName), _TRUNCATE, "%s\\WinSync_%08lx", AliasName, (unsigned long)VolumeSerial) < 0)
+	{
+		DebugOutput("Loader: Failed to format PPLinject mutex names for pid %d\n", ProcessId);
+		return 0;
+	}
+
+	if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, AdminSid, &SidSize))
+	{
+		ErrorOutput("Loader: CreateWellKnownSid failed for pid %d", ProcessId);
+		return 0;
+	}
+
+	BoundaryDesc = CreateBoundaryDescriptorA(BoundaryName, 0);
+	if (BoundaryDesc == NULL)
+	{
+		ErrorOutput("Loader: CreateBoundaryDescriptorA failed for pid %d", ProcessId);
+		return 0;
+	}
+
+	if (!AddSIDToBoundaryDescriptor(&BoundaryDesc, AdminSid))
+	{
+		ErrorOutput("Loader: AddSIDToBoundaryDescriptor failed for pid %d", ProcessId);
+		DeleteBoundaryDescriptor(BoundaryDesc);
+		return 0;
+	}
+
+	for (Attempt = 0; Attempt < 5; Attempt++)
+	{
+		PrivateNs = CreatePrivateNamespaceA(SecAttr, BoundaryDesc, AliasName);
+		if (PrivateNs != NULL)
+			break;
+		if (GetLastError() != ERROR_ALREADY_EXISTS)
+			break;
+		PrivateNs = OpenPrivateNamespaceA(BoundaryDesc, AliasName);
+		if (PrivateNs != NULL)
+			break;
+		{
+			DWORD OpenErr = GetLastError();
+			if (OpenErr != ERROR_PATH_NOT_FOUND && OpenErr != ERROR_FILE_NOT_FOUND)
+				break;
+		}
+	}
+
+	if (PrivateNs == NULL)
+	{
+		ErrorOutput("Loader: Failed to create or open private namespace for pid %d", ProcessId);
+		DeleteBoundaryDescriptor(BoundaryDesc);
+		return 0;
+	}
+
+	for (Attempt = 0; Attempt < 5; Attempt++)
+	{
+		MutexHandle = CreateMutexA(SecAttr, FALSE, MutexName);
+		if (MutexHandle != NULL)
+			break;
+		if (GetLastError() != ERROR_ACCESS_DENIED)
+			break;
+		MutexHandle = OpenMutexA(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, MutexName);
+		if (MutexHandle != NULL)
+			break;
+		if (GetLastError() != ERROR_FILE_NOT_FOUND)
+			break;
+	}
+
+	if (MutexHandle == NULL)
+	{
+		ErrorOutput("Loader: Failed to create or open PPLinject mutex for pid %d", ProcessId);
+		ClosePrivateNamespace(PrivateNs, 0);
+		DeleteBoundaryDescriptor(BoundaryDesc);
+		return 0;
+	}
+
+	*OutBoundaryDesc = BoundaryDesc;
+	*OutPrivateNs = PrivateNs;
+	*OutMutex = MutexHandle;
+	return 1;
+}
+
+static HANDLE AcquirePPLinjectJob(int ProcessId, DWORD VolumeSerial, SECURITY_ATTRIBUTES *SecAttr)
+{
+	char JobName[64];
+	HANDLE JobHandle = NULL;
+	int Attempt;
+
+	if (_snprintf_s(JobName, sizeof(JobName), _TRUNCATE, "Global\\WinSyncJob_%08lx", (unsigned long)VolumeSerial) < 0)
+	{
+		DebugOutput("Loader: Failed to format PPLinject job name for pid %d\n", ProcessId);
+		return NULL;
+	}
+
+	// Track active PPLinject instances via a kernel-enforced named Job Object in Global\.
+	// Using Global\ (restricted to SYSTEM/Admins by \BaseNamedObjects + explicit SY/BA SDDL)
+	// with a duplicated SYNCHRONIZE handle in PPLinject keeps the Job Object name pinned
+	// even if a timed-out loader exits and closes its private namespace before the next
+	// loader runs.
+	for (Attempt = 0; Attempt < 5; Attempt++)
+	{
+		JobHandle = CreateJobObjectA(SecAttr, JobName);
+		if (JobHandle != NULL)
+			break;
+		if (GetLastError() != ERROR_ACCESS_DENIED)
+			break;
+		JobHandle = OpenJobObjectA(
+			JOB_OBJECT_QUERY | JOB_OBJECT_SET_ATTRIBUTES | JOB_OBJECT_ASSIGN_PROCESS | SYNCHRONIZE,
+			FALSE,
+			JobName);
+		if (JobHandle != NULL)
+			break;
+		if (GetLastError() != ERROR_FILE_NOT_FOUND)
+			break;
+	}
+
+	if (JobHandle == NULL)
+		ErrorOutput("Loader: Failed to create or open PPLinject job object for pid %d", ProcessId);
+
+	return JobHandle;
+}
+
+static int InjectDllViaPPLinject(int ProcessId, const char *DllPath)
+{
+#ifdef _WIN64
+	const char *PPLinjectName = "PPLinject64.exe";
+#else
+	const char *PPLinjectName = "PPLinject.exe";
+#endif
+	char LoaderDir[MAX_PATH];
+	char PPLinjectPath[MAX_PATH];
+	char NormalizedDllPath[MAX_PATH];
+	char CanonicalDllPath[MAX_PATH];
+	char CommandLine[MAX_PATH * 3 + 64];
+	char *p;
+	HANDLE TargetHandle = NULL;
+	HANDLE BoundaryDesc = NULL;
+	HANDLE PrivateNs = NULL;
+	HANDLE MutexHandle = NULL;
+	HANDLE JobHandle = NULL;
+	HANDLE DupJobHandle = NULL;
+	SECURITY_ATTRIBUTES SecAttr;
+	BOOL MutexOwned = FALSE;
+	PROCESS_INFORMATION pi;
+	STARTUPINFOA si;
+	JOBOBJECT_BASIC_PROCESS_ID_LIST PidList;
+	JOBOBJECT_EXTENDED_LIMIT_INFORMATION JobLimits;
+	DWORD VolumeSerial = 0, DirLen, FullDllLen, Attrs, DllAttrs, WaitResult, ExitCode = 1, StartTick, ElapsedMs;
+	size_t DllLen, LoaderDirLen;
+	const char *Sep;
+	int Written, RetVal = 0;
+
+	if (ProcessId <= 0 || !IsDriveQualifiedLocalPathA(DllPath))
+	{
+		DebugOutput("Loader: Invalid arguments or non-absolute DLL path for PPLinject (pid=%d)\n", ProcessId);
+		return 0;
+	}
+
+	ZeroMemory(&pi, sizeof(pi));
+	ZeroMemory(&si, sizeof(si));
+	si.cb = sizeof(si);
+	ZeroMemory(&SecAttr, sizeof(SecAttr));
+	ZeroMemory(LoaderDir, sizeof(LoaderDir));
+	ZeroMemory(PPLinjectPath, sizeof(PPLinjectPath));
+	ZeroMemory(NormalizedDllPath, sizeof(NormalizedDllPath));
+	ZeroMemory(CanonicalDllPath, sizeof(CanonicalDllPath));
+
+	if (strncpy_s(NormalizedDllPath, sizeof(NormalizedDllPath), DllPath, _TRUNCATE) != 0)
+	{
+		DebugOutput("Loader: DLL path too long for PPLinject (pid=%d)\n", ProcessId);
+		return 0;
+	}
+	for (p = NormalizedDllPath; *p != '\0'; p++)
+	{
+		if (*p == '/')
+			*p = '\\';
+	}
+
+	FullDllLen = GetFullPathNameA(NormalizedDllPath, (DWORD)sizeof(CanonicalDllPath), CanonicalDllPath, NULL);
+	if (FullDllLen == 0 || FullDllLen >= sizeof(CanonicalDllPath) || !IsDriveQualifiedLocalPathA(CanonicalDllPath))
+	{
+		DebugOutput("Loader: Failed to canonicalize DLL path for PPLinject (pid=%d)\n", ProcessId);
+		return 0;
+	}
+
+	DllLen = strlen(CanonicalDllPath);
+	if (strchr(CanonicalDllPath, '"') != NULL || CanonicalDllPath[DllLen - 1] == '\\')
+	{
+		DebugOutput("Loader: Invalid canonical DLL path for PPLinject (pid=%d)\n", ProcessId);
+		return 0;
+	}
+
+	DllAttrs = GetFileAttributesA(CanonicalDllPath);
+	if (DllAttrs == INVALID_FILE_ATTRIBUTES || (DllAttrs & FILE_ATTRIBUTE_DIRECTORY))
+	{
+		DebugOutput("Loader: Monitor DLL not found at %s for PPLinject (pid=%d)\n", CanonicalDllPath, ProcessId);
+		return 0;
+	}
+
+	// Resolve PPLinject strictly from the loader's own directory to prevent CWD/PATH
+	// binary hijacking, and fail early before acquiring the mutex or writing config.
+	DirLen = GetModuleFileNameA(NULL, LoaderDir, (DWORD)sizeof(LoaderDir));
+	if (DirLen == 0 || DirLen >= sizeof(LoaderDir))
+	{
+		ErrorOutput("Loader: Failed to resolve loader path for PPLinject");
+		return 0;
+	}
+	LoaderDir[DirLen] = '\0';
+
+	if (!PathRemoveFileSpecA(LoaderDir) || !IsDriveQualifiedLocalPathA(LoaderDir))
+	{
+		DebugOutput("Loader: Failed to resolve loader directory for PPLinject (pid=%d)\n", ProcessId);
+		return 0;
+	}
+
+	LoaderDirLen = strlen(LoaderDir);
+	Sep = (LoaderDir[LoaderDirLen - 1] == '\\') ? "" : "\\";
+	if (_snprintf_s(PPLinjectPath, sizeof(PPLinjectPath), _TRUNCATE, "%s%s%s", LoaderDir, Sep, PPLinjectName) < 0)
+	{
+		DebugOutput("Loader: PPLinject path truncated for pid %d\n", ProcessId);
+		return 0;
+	}
+
+	Attrs = GetFileAttributesA(PPLinjectPath);
+	if (Attrs == INVALID_FILE_ATTRIBUTES || (Attrs & FILE_ATTRIBUTE_DIRECTORY))
+	{
+		DebugOutput("Loader: PPLinject binary not found at %s for pid %d\n", PPLinjectPath, ProcessId);
+		return 0;
+	}
+
+#ifdef DEBUG_COMMENTS
+	if (LogPipe[0] != '\0')
+	{
+		size_t PipeLen = strlen(LogPipe);
+		if (strchr(LogPipe, '"') == NULL && LogPipe[PipeLen - 1] != '\\')
+		{
+			Written = _snprintf_s(CommandLine, sizeof(CommandLine), _TRUNCATE, "\"%s\" -d %d \"%s\" \"%s\"", PPLinjectPath, ProcessId, CanonicalDllPath, LogPipe);
+		}
+		else
+		{
+			DebugOutput("Loader: Invalid LogPipe for PPLinject (pid=%d), omitting debug pipe\n", ProcessId);
+			Written = _snprintf_s(CommandLine, sizeof(CommandLine), _TRUNCATE, "\"%s\" %d \"%s\"", PPLinjectPath, ProcessId, CanonicalDllPath);
+		}
+	}
+	else
+#endif
+		Written = _snprintf_s(CommandLine, sizeof(CommandLine), _TRUNCATE, "\"%s\" %d \"%s\"", PPLinjectPath, ProcessId, CanonicalDllPath);
+
+	if (Written < 0)
+	{
+		DebugOutput("Loader: PPLinject command line truncated for pid %d\n", ProcessId);
+		return 0;
+	}
+
+	// Pin the target PID before waiting on the mutex so Windows cannot recycle
+	// the PID to a different process during the wait (SYNCHRONIZE is permitted on PPL).
+	TargetHandle = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)ProcessId);
+	if (TargetHandle == NULL)
+	{
+		ErrorOutput("Loader: Failed to pin target pid %d before PPLinject", ProcessId);
+		goto out;
+	}
+
+	// Explicitly grant SYSTEM and BUILTIN\Administrators full access so SYSTEM
+	// and elevated Admin loaders never lock each other out and unprivileged
+	// processes cannot squat or access the private namespace, mutex, or job.
+	SecAttr.nLength = sizeof(SecAttr);
+	SecAttr.bInheritHandle = FALSE;
+	if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(
+			"D:(A;;GA;;;SY)(A;;GA;;;BA)",
+			SDDL_REVISION_1,
+			&SecAttr.lpSecurityDescriptor,
+			NULL))
+	{
+		ErrorOutput("Loader: Failed to build PPLinject sync security descriptor for pid %d", ProcessId);
+		goto out;
+	}
+
+	// Derive a non-static, machine-global identifier from the system volume serial
+	// so all loaders on the same host serialize on the same lock regardless of
+	// directory, 32/64-bit path, or short/long path format.
+	GetVolumeInformationA("C:\\", NULL, 0, &VolumeSerial, NULL, NULL, NULL, 0);
+
+	// Serialize PPLinject across all loader instances on the machine because PPLinject
+	// mutates machine-global state (EventAggregation.dll/.bak and C:\PPLFaultTemp\).
+	if (!AcquirePPLinjectMutex(ProcessId, VolumeSerial, &SecAttr, &BoundaryDesc, &PrivateNs, &MutexHandle))
+		goto out;
+
+	WaitResult = WaitForSingleObject(MutexHandle, PPLINJECT_MUTEX_TIMEOUT_MS);
+	if (WaitResult == WAIT_OBJECT_0)
+	{
+		MutexOwned = TRUE;
+	}
+	else if (WaitResult == WAIT_ABANDONED)
+	{
+		DebugOutput("Loader: Acquired abandoned PPLinject mutex for pid %d\n", ProcessId);
+		MutexOwned = TRUE;
+	}
+	else if (WaitResult == WAIT_TIMEOUT)
+	{
+		DebugOutput("Loader: Timed out waiting for PPLinject mutex for pid %d\n", ProcessId);
+		goto out;
+	}
+	else
+	{
+		ErrorOutput("Loader: Failed waiting for PPLinject mutex for pid %d", ProcessId);
+		goto out;
+	}
+
+	// Re-verify the pinned target process is still active after acquiring the mutex
+	// (avoids GetExitCodeProcess STILL_ACTIVE/259 ambiguity).
+	if (WaitForSingleObject(TargetHandle, 0) != WAIT_TIMEOUT)
+	{
+		DebugOutput("Loader: Target pid %d exited before PPLinject launch\n", ProcessId);
+		goto out;
+	}
+
+	// Open/create the named Job Object inside the mutex so clean runs tear down
+	// the previous job before the next loader acquires it, while timed-out runs
+	// remain pinned by PPLinject's duplicated SYNCHRONIZE handle.
+	JobHandle = AcquirePPLinjectJob(ProcessId, VolumeSerial, &SecAttr);
+	if (JobHandle == NULL)
+		goto out;
+
+	ZeroMemory(&PidList, sizeof(PidList));
+	if (!QueryInformationJobObject(JobHandle, JobObjectBasicProcessIdList, &PidList, sizeof(PidList), NULL))
+	{
+		if (GetLastError() == ERROR_MORE_DATA)
+			DebugOutput("Loader: Multiple previous PPLinject instances are still active; aborting injection for pid %d\n", ProcessId);
+		else
+			ErrorOutput("Loader: QueryInformationJobObject failed for pid %d", ProcessId);
+		goto out;
+	}
+	if (PidList.NumberOfAssignedProcesses > 0)
+	{
+		DebugOutput("Loader: Previous PPLinject instance is still active; aborting injection for pid %d\n", ProcessId);
+		goto out;
+	}
+
+	// Allow PPLinject's spawned helper child (services.exe) to break away silently
+	// without setting KILL_ON_JOB_CLOSE so the job tracks PPLinject itself and never
+	// kills a timed-out PPLinject mid-cleanup.
+	ZeroMemory(&JobLimits, sizeof(JobLimits));
+	JobLimits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+	if (!SetInformationJobObject(JobHandle, JobObjectExtendedLimitInformation, &JobLimits, sizeof(JobLimits)))
+	{
+		ErrorOutput("Loader: Failed to configure PPLinject job object for pid %d", ProcessId);
+		goto out;
+	}
+
+	if (!CopyConfig((DWORD)ProcessId, CanonicalDllPath))
+		DebugOutput("Loader: Warning - CopyConfig failed before PPLinject for pid %d\n", ProcessId);
+
+	StartTick = GetTickCount();
+	if (!CreateProcessA(PPLinjectPath, CommandLine, NULL, NULL, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, LoaderDir, &si, &pi))
+	{
+		ErrorOutput("Loader: Failed to open process, PPLinject launch failed");
+		goto out;
+	}
+
+	if (!AssignProcessToJobObject(JobHandle, pi.hProcess))
+	{
+		ErrorOutput("Loader: AssignProcessToJobObject failed for PPLinject");
+		TerminateProcess(pi.hProcess, 1);
+		WaitForSingleObject(pi.hProcess, 5000);
+		goto out;
+	}
+
+	// Pin the Global\ Job Object name in the kernel for the lifetime of PPLinject
+	// so it remains discoverable even if this loader times out and exits.
+	// DupJobHandle belongs to pi.hProcess's handle table (do not close in loader).
+	if (!DuplicateHandle(GetCurrentProcess(), JobHandle, pi.hProcess, &DupJobHandle, SYNCHRONIZE, FALSE, 0))
+	{
+		ErrorOutput("Loader: DuplicateHandle failed for PPLinject job object");
+		TerminateProcess(pi.hProcess, 1);
+		WaitForSingleObject(pi.hProcess, 5000);
+		goto out;
+	}
+
+	if (ResumeThread(pi.hThread) == (DWORD)-1)
+	{
+		ErrorOutput("Loader: ResumeThread failed for PPLinject");
+		TerminateProcess(pi.hProcess, 1);
+		WaitForSingleObject(pi.hProcess, 5000);
+		goto out;
+	}
+
+	DebugOutput("Loader: Unable to open process, launched and waiting on: %s\n", CommandLine);
+	WaitResult = WaitForSingleObject(pi.hProcess, PPLINJECT_WAIT_TIMEOUT_MS);
+
+	if (WaitResult == WAIT_OBJECT_0)
+	{
+		ElapsedMs = GetTickCount() - StartTick;
+		if (GetExitCodeProcess(pi.hProcess, &ExitCode))
+		{
+			if (ExitCode == 0)
+			{
+				DebugOutput("Loader: PPLinject completed for pid %d in %lu ms\n", ProcessId, ElapsedMs);
+				RetVal = 1;
+			}
+			else
+			{
+				DebugOutput("Loader: PPLinject exited with error %lu for pid %d after %lu ms\n", ExitCode, ProcessId, ElapsedMs);
+			}
+		}
+		else
+		{
+			ErrorOutput("Loader: Failed to query PPLinject exit code");
+		}
+	}
+	else if (WaitResult == WAIT_TIMEOUT)
+	{
+		ElapsedMs = GetTickCount() - StartTick;
+		// Do not TerminateProcess on timeout: killing PPLinject mid-flight can leave
+		// C:\Windows\System32\EventAggregation.dll un-restored.
+		DebugOutput("Loader: Timed out after %lu ms waiting for PPLinject on pid %d\n", ElapsedMs, ProcessId);
+	}
+	else
+	{
+		ErrorOutput("Loader: WaitForSingleObject failed on PPLinject");
+	}
+
+out:
+	if (pi.hThread)
+		CloseHandle(pi.hThread);
+	if (pi.hProcess)
+		CloseHandle(pi.hProcess);
+	if (JobHandle)
+		CloseHandle(JobHandle);
+	if (MutexOwned && MutexHandle)
+		ReleaseMutex(MutexHandle);
+	if (MutexHandle)
+		CloseHandle(MutexHandle);
+	if (PrivateNs)
+		ClosePrivateNamespace(PrivateNs, 0);
+	if (BoundaryDesc)
+		DeleteBoundaryDescriptor(BoundaryDesc);
+	if (SecAttr.lpSecurityDescriptor)
+		LocalFree(SecAttr.lpSecurityDescriptor);
+	if (TargetHandle)
+		CloseHandle(TargetHandle);
+	return RetVal;
+}
+
 static int InjectDll(int ProcessId, int ThreadId, const char *DllPath)
 {
 	HANDLE ProcessHandle = NULL, ThreadHandle = NULL;
@@ -1209,28 +1768,7 @@ static int InjectDll(int ProcessId, int ThreadId, const char *DllPath)
 		{
 			// On Win10+ this could mean the target process is PPL (e.g. services.exe)
 			// Try injecting with PPLinject (https://github.com/splunk/PPLinject)
-#ifdef _WIN64
-			char PPLinject[] = "PPLinject64.exe";
-#else
-			char PPLinject[] = "PPLinject.exe";
-#endif
-			char CommandLine[BUFSIZE];
-			PROCESS_INFORMATION pi;
-			STARTUPINFOEX sie = {sizeof(sie)};
-#ifdef DEBUG_COMMENTS
-			if (strlen(LogPipe))
-				sprintf_s(CommandLine, sizeof(CommandLine)-1, "%s -d %d %s %s", PPLinject, ProcessId, DllPath, LogPipe);
-			else
-#endif
-				sprintf_s(CommandLine, sizeof(CommandLine)-1, "%s %d %s", PPLinject, ProcessId, DllPath);
-			CopyConfig(ProcessId, (PCHAR)DllPath);
-			if (!CreateProcess(NULL, CommandLine, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &sie.StartupInfo, &pi))
-				DebugOutput("Loader: Failed to open process, PPLinject launch failed\n");
-			else
-			{
-				DebugOutput("Loader: Unable to open process, launched: %s\n", CommandLine);
-				RetVal = 1;
-			}
+			RetVal = InjectDllViaPPLinject(ProcessId, DllPath);
 		}
 		else ErrorOutput("InjectDll: Failed to open process");
 		goto out;
@@ -1488,7 +2026,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
 		ret = InjectDll(ProcessId, ThreadId, DllName);
 
-		if (ret >= 0)
+		if (ret > 0)
 			DebugOutput("Successfully injected DLL %s.\n", __argv[4]);
 		else
 			DebugOutput("Failed to inject DLL %s.\n", __argv[4]);
