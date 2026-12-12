@@ -846,9 +846,7 @@ LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo)
 	}
 	else if (ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION || ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION)
 	{
-#if defined(_WIN64) || defined(DEBUG_COMMENTS)
-		_DecodedInst instruction;
-#endif
+		DISASM_INST instruction;
 #ifdef _WIN64
 		if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Rip) && !stricmp("rdtscp", instruction.mnemonic.p)) {
 			if (g_config.nop_rdtscp)
@@ -863,12 +861,10 @@ LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo)
 				DWORD64 Timestamp = __rdtsc();
 				ExceptionInfo->ContextRecord->Rax = (DWORD)Timestamp;
 				ExceptionInfo->ContextRecord->Rdx = Timestamp >> 32;
-				ExceptionInfo->ContextRecord->Rip += lde((void*)ExceptionInfo->ContextRecord->Rip);
+				ExceptionInfo->ContextRecord->Rip += instruction.size;
 			}
 #else
-		// Bug: our distorm fails to dissassemble rdtscp on x86
-		//if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Eip) && !stricmp("rdtscp", instruction.mnemonic.p)) {
-		if (!memcmp((PUCHAR)ExceptionInfo->ContextRecord->Eip, "\x0f\x01\xf9", 3)) {
+		if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Eip) && !stricmp("rdtscp", instruction.mnemonic.p)) {
 			if (g_config.nop_rdtscp)
 			{
 				DWORD OldProtect;
@@ -881,7 +877,7 @@ LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo)
 				DWORD64 Timestamp = __rdtsc();
 				ExceptionInfo->ContextRecord->Eax = (DWORD)Timestamp;
 				ExceptionInfo->ContextRecord->Edx = Timestamp >> 32;
-				ExceptionInfo->ContextRecord->Eip += lde((void*)ExceptionInfo->ContextRecord->Eip);
+				ExceptionInfo->ContextRecord->Eip += instruction.size;
 			}
 #endif
 			return EXCEPTION_CONTINUE_EXECUTION;

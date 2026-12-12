@@ -87,19 +87,19 @@ private:
 	std::vector<IATReference> iatDirectImportList;
 
 	void scanMemoryPage( PVOID BaseAddress, SIZE_T RegionSize );
-	void analyzeInstruction( _DInst * instruction );
-	void findNormalIatReference( _DInst * instruction );
+	void analyzeInstruction( ScyllaInsn * instruction );
+	void findNormalIatReference( ScyllaInsn * instruction );
 	void getIatEntryAddress( IATReference* ref );
-	void findDirectIatReferenceCallJmp( _DInst * instruction );
+	void findDirectIatReferenceCallJmp( ScyllaInsn * instruction );
 	bool isAddressValidImageMemory( DWORD_PTR address );
 	void patchReferenceInMemory( IATReference * ref );
 	void patchReferenceInFile( IATReference* ref );
 	void patchDirectImportInMemory( IATReference * iter );
 	DWORD_PTR lookUpIatForPointer( DWORD_PTR addr );
-	void findDirectIatReferenceMov( _DInst * instruction );
-	void findDirectIatReferencePush( _DInst * instruction );
-	void checkMemoryRangeAndAddToList( IATReference * ref, _DInst * instruction );
-	void findDirectIatReferenceLea( _DInst * instruction );
+	void findDirectIatReferenceMov( ScyllaInsn * instruction );
+	void findDirectIatReferencePush( ScyllaInsn * instruction );
+	void checkMemoryRangeAndAddToList( IATReference * ref, ScyllaInsn * instruction );
+	void findDirectIatReferenceLea( ScyllaInsn * instruction );
 	void patchDirectImportInDump32( int patchPreFixBytes, int instructionSize, DWORD patchBytes, BYTE * memory, DWORD memorySize, bool generateReloc, DWORD patchOffset, DWORD sectionRVA );
 	void patchDirectImportInDump64( int patchPreFixBytes, int instructionSize, DWORD_PTR patchBytes, BYTE * memory, DWORD memorySize, bool generateReloc, DWORD patchOffset, DWORD sectionRVA );
 	void patchDirectJumpTableEntry(DWORD_PTR targetIatPointer, DWORD_PTR stdImagebase, DWORD directImportsJumpTableRVA, PeParser * peParser, BYTE * jmpTableMemory, DWORD newIatBase );
