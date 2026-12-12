@@ -47,6 +47,7 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 #include "Debugger.h"
 #include "Unpacker.h"
 #include "YaraHarness.h"
+#include "NtdllResolver.h"
 #include "..\alloc.h"
 #include "..\pipe.h"
 #include "..\config.h"
@@ -694,7 +695,19 @@ PVOID GetFunctionByName(HMODULE ModuleBase, PCHAR FunctionName)
 			if (strcmp(RuntimeTable[i].FunctionName, FunctionName) == 0)
 				return GetNonExportedFunctionAddress(ModuleBase, RuntimeTable[i].ExportName, RuntimeTable[i].Offset);
 	}
+	if (!strcmp(FunctionName, "LdrpCallInitRoutine"))
+	{
+		PVOID Resolved = ResolveLdrpCallInitRoutine(ModuleBase);
+		if (Resolved)
+			return Resolved;
+	}
 #endif
+	if (!strcmp(FunctionName, "vDbgPrintExWithPrefixInternal"))
+	{
+		PVOID Resolved = ResolveVdbgPrintInternal(ModuleBase);
+		if (Resolved)
+			return Resolved;
+	}
 	char *YaraFunctions[] =
 	{
 		"LdrpCallInitRoutine",

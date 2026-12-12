@@ -285,6 +285,9 @@
     <ClCompile Include="CAPE\YaraHarness.c">
       <Filter>Source Files\CAPE</Filter>
     </ClCompile>
+    <ClCompile Include="CAPE\NtdllResolver.c">
+      <Filter>Source Files\CAPE</Filter>
+    </ClCompile>
     <ClCompile Include="CAPE\InstrCallback.c">
       <Filter>Source Files\CAPE</Filter>
     </ClCompile>
@@ -465,6 +468,9 @@
       <Filter>Header Files\CAPE</Filter>
     </ClInclude>
     <ClInclude Include="CAPE\YaraHarness.h">
+      <Filter>Header Files\CAPE</Filter>
+    </ClInclude>
+    <ClInclude Include="CAPE\NtdllResolver.h">
       <Filter>Header Files\CAPE</Filter>
     </ClInclude>
     <ClInclude Include="CAPE\uthash.h">
