@@ -371,6 +371,23 @@ hook_t full_hooks[] = {
 	// functions for this specific hook type)
 	HOOK(user32, MessageBoxTimeoutW),
 
+	// GDI+ image ingestion hooks
+	HOOK(gdiplus, GdipCreateBitmapFromFile),
+	HOOK(gdiplus, GdipCreateBitmapFromFileICM),
+	HOOK(gdiplus, GdipLoadImageFromFile),
+	HOOK(gdiplus, GdipLoadImageFromFileICM),
+	HOOK(gdiplus, GdipCreateBitmapFromStream),
+	HOOK(gdiplus, GdipLoadImageFromStream),
+
+	// GDI+ screenshot and pixel-processing hooks
+	HOOK(gdiplus, GdipCreateBitmapFromHBITMAP),
+	HOOK(gdiplus, GdipCreateBitmapFromScan0),
+	HOOK(gdiplus, GdipBitmapLockBits),
+
+	// GDI+ image serialization hooks
+	HOOK(gdiplus, GdipSaveImageToFile),
+	HOOK(gdiplus, GdipSaveImageToStream),
+
 	// Sync Hooks
 	HOOK(ntdll, NtCreateMutant),
 	HOOK(ntdll, NtOpenMutant),
