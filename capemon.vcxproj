@@ -103,7 +103,7 @@
       <WarningLevel>Level3</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <Optimization>Disabled</Optimization>
-      <AdditionalIncludeDirectories>.\libyara\include;.\bson;.\distorm\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.\libyara\include;.\bson;.\zydis;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <CompileAs>Default</CompileAs>
     </ClCompile>
     <Link>
@@ -128,7 +128,7 @@
       <WarningLevel>Level3</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <Optimization>Disabled</Optimization>
-      <AdditionalIncludeDirectories>.\libyara\include;.\bson;.\distorm\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.\libyara\include;.\bson;.\zydis;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <CompileAs>Default</CompileAs>
     </ClCompile>
     <Link>
@@ -153,7 +153,7 @@
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <WarningLevel>Level3</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>.\libyara\include;.\bson;.\distorm\include;C:\Program Files (x86)\Microsoft Visual Studio 11.0\VC\WTL81\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.\libyara\include;.\bson;.\zydis;C:\Program Files (x86)\Microsoft Visual Studio 11.0\VC\WTL81\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <BufferSecurityCheck>false</BufferSecurityCheck>
       <ControlFlowGuard>false</ControlFlowGuard>
       <EnablePREfast>false</EnablePREfast>
@@ -189,7 +189,7 @@
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <WarningLevel>Level3</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>.\libyara\include;.\bson;.\distorm\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.\libyara\include;.\bson;.\zydis;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <BufferSecurityCheck>false</BufferSecurityCheck>
       <ControlFlowGuard>false</ControlFlowGuard>
       <EnablePREfast>false</EnablePREfast>
@@ -219,6 +219,7 @@
     <ClCompile Include="CAPE\AmsiDumper.cpp" />
     <ClCompile Include="CAPE\CAPE.c" />
     <ClCompile Include="CAPE\Debugger.c" />
+    <ClCompile Include="CAPE\Emulator.c" />
     <ClCompile Include="CAPE\Injection.c" />
     <ClCompile Include="CAPE\InstrCallback.c" />
     <ClCompile Include="CAPE\Output.c" />
@@ -240,15 +241,8 @@
     <ClCompile Include="CAPE\YaraHarness.c" />
     <ClCompile Include="config.c" />
     <ClCompile Include="capemon.c" />
-    <ClCompile Include="distorm\src\decoder.c" />
-    <ClCompile Include="distorm\src\distorm.c" />
-    <ClCompile Include="distorm\src\instructions.c" />
-    <ClCompile Include="distorm\src\insts.c" />
-    <ClCompile Include="distorm\src\mnemonics.c" />
-    <ClCompile Include="distorm\src\operands.c" />
-    <ClCompile Include="distorm\src\prefix.c" />
-    <ClCompile Include="distorm\src\textdefs.c" />
-    <ClCompile Include="distorm\src\wstring.c" />
+    <ClCompile Include="zydis\disasm.c" />
+    <ClCompile Include="zydis\Zydis.c" />
     <ClCompile Include="hooking.c" />
     <ClCompile Include="hooking_32.c" />
     <ClCompile Include="hooking_64.c" />
@@ -441,6 +435,7 @@
     <ClInclude Include="bson\bson.h" />
     <ClInclude Include="CAPE\CAPE.h" />
     <ClInclude Include="CAPE\Debugger.h" />
+    <ClInclude Include="CAPE\Emulator.h" />
     <ClInclude Include="CAPE\Injection.h" />
     <ClInclude Include="CAPE\Scylla\ApiReader.h" />
     <ClInclude Include="CAPE\Scylla\Architecture.h" />
@@ -464,16 +459,8 @@
     <ClInclude Include="CAPE\w64wow64\windef.h" />
     <ClInclude Include="CAPE\YaraHarness.h" />
     <ClInclude Include="config.h" />
-    <ClInclude Include="distorm\include\distorm.h" />
-    <ClInclude Include="distorm\include\mnemonics.h" />
-    <ClInclude Include="distorm\src\decoder.h" />
-    <ClInclude Include="distorm\src\instructions.h" />
-    <ClInclude Include="distorm\src\insts.h" />
-    <ClInclude Include="distorm\src\operands.h" />
-    <ClInclude Include="distorm\src\prefix.h" />
-    <ClInclude Include="distorm\src\textdefs.h" />
-    <ClInclude Include="distorm\src\wstring.h" />
-    <ClInclude Include="distorm\src\x86defs.h" />
+    <ClInclude Include="zydis\disasm.h" />
+    <ClInclude Include="zydis\Zydis.h" />
     <ClInclude Include="hooking.h" />
     <ClInclude Include="hooks.h" />
     <ClInclude Include="hook_dotnet_api.h" />

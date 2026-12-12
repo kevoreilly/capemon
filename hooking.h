@@ -20,7 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #ifndef __HOOKING_H
 #define __HOOKING_H
 
-#include <distorm.h>
+#include <disasm.h>
 #include "ntapi.h"
 #include "lookup.h"
 #include "config.h"
@@ -150,6 +150,7 @@ typedef struct _hook_thread_state_t {
 	// software breakpoint this thread disarmed and is single-stepping over (NULL = none), see Debugger.c
 	PVOID softbp_stepping;
 	BOOL softbp_chain_step;       // TF was already set when that breakpoint was hit: hand the step on afterwards
+	PVOID step_ip;                // address this thread was last armed to single-step (NULL = none)
 } hook_thread_state_t;
 
 
@@ -161,7 +162,7 @@ typedef struct _lasterror_t {
 
 int lde(void *addr);
 
-int ide(_DecodedInst* instruction, void *addr);
+int ide(DISASM_INST* instruction, void *addr);
 
 hook_data_t *alloc_hookdata_near(void *addr);
 

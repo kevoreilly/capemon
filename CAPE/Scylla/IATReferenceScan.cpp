@@ -128,61 +128,42 @@ void IATReferenceScan::scanMemoryPage( PVOID BaseAddress, SIZE_T RegionSize )
 {
 	BYTE * dataBuffer = (BYTE *)calloc(RegionSize, 1);
 	BYTE * currentPos = dataBuffer;
-	int currentSize = (int)RegionSize;
+	SIZE_T currentSize = RegionSize;
 	DWORD_PTR currentOffset = (DWORD_PTR)BaseAddress;
-	_DecodeResult res;
-	unsigned int instructionsCount = 0, next = 0;
 
 	if (!dataBuffer)
 		return;
 
 	if (ProcessAccessHelp::readMemoryFromProcess((DWORD_PTR)BaseAddress, RegionSize, (LPVOID)dataBuffer))
 	{
-		while (1)
+		while (currentSize > 0)
 		{
-			ZeroMemory(&ProcessAccessHelp::decomposerCi, sizeof(_CodeInfo));
-			ProcessAccessHelp::decomposerCi.code = currentPos;
-			ProcessAccessHelp::decomposerCi.codeLen = currentSize;
-			ProcessAccessHelp::decomposerCi.dt = ProcessAccessHelp::dt;
-			ProcessAccessHelp::decomposerCi.codeOffset = currentOffset;
-
-			instructionsCount = 0;
-
-			res = distorm_decompose(&ProcessAccessHelp::decomposerCi, ProcessAccessHelp::decomposerResult, sizeof(ProcessAccessHelp::decomposerResult)/sizeof(ProcessAccessHelp::decomposerResult[0]), &instructionsCount);
-
-			if (res == DECRES_INPUTERR)
+			SIZE_T consumed = 0;
+			if (!ProcessAccessHelp::decomposeMemory(currentPos, currentSize, currentOffset, &consumed) || consumed == 0)
 			{
 				break;
 			}
 
-			for (unsigned int i = 0; i < instructionsCount; i++) 
+			for (unsigned int i = 0; i < ProcessAccessHelp::decomposerInstructionsCount; i++)
 			{
-				if (ProcessAccessHelp::decomposerResult[i].flags != FLAG_NOT_DECODABLE)
+				if (ProcessAccessHelp::decomposerResult[i].valid)
 				{
 					analyzeInstruction(&ProcessAccessHelp::decomposerResult[i]);
 				}
 			}
 
-			if (res == DECRES_SUCCESS) break; // All instructions were decoded.
-			else if (instructionsCount == 0) break;
+			if (consumed >= currentSize) break; // All instructions were decoded.
 
-			next = (unsigned long)(ProcessAccessHelp::decomposerResult[instructionsCount-1].addr - ProcessAccessHelp::decomposerResult[0].addr);
-
-			if (ProcessAccessHelp::decomposerResult[instructionsCount-1].flags != FLAG_NOT_DECODABLE)
-			{
-				next += ProcessAccessHelp::decomposerResult[instructionsCount-1].size;
-			}
-
-			currentPos += next;
-			currentOffset += next;
-			currentSize -= next;
+			currentPos += consumed;
+			currentOffset += consumed;
+			currentSize -= consumed;
 		}
 	}
 
 	free(dataBuffer);
 }
 
-void IATReferenceScan::analyzeInstruction( _DInst * instruction )
+void IATReferenceScan::analyzeInstruction( ScyllaInsn * instruction )
 {
 	if (ScanForNormalImports)
 	{
@@ -201,20 +182,20 @@ void IATReferenceScan::analyzeInstruction( _DInst * instruction )
 	}
 }
 
-void IATReferenceScan::findNormalIatReference( _DInst * instruction )
+void IATReferenceScan::findNormalIatReference( ScyllaInsn * instruction )
 {
 #ifdef DEBUG_COMMENTS
-	_DecodedInst inst;
+	DISASM_INST inst;
 #endif
 
 	IATReference ref;
 
 
-	if (META_GET_FC(instruction->meta) == FC_CALL || META_GET_FC(instruction->meta) == FC_UNC_BRANCH)
+	if (instruction->insn.meta.category == ZYDIS_CATEGORY_CALL || instruction->insn.meta.category == ZYDIS_CATEGORY_UNCOND_BR)
 	{
-		if (instruction->size >= 5)
+		if (instruction->insn.length >= 5 && instruction->insn.operand_count_visible > 0)
 		{
-			if (META_GET_FC(instruction->meta) == FC_CALL)
+			if (instruction->insn.meta.category == ZYDIS_CATEGORY_CALL)
 			{
 				ref.type = IAT_REFERENCE_PTR_CALL;
 			}
@@ -223,41 +204,48 @@ void IATReferenceScan::findNormalIatReference( _DInst * instruction )
 				ref.type = IAT_REFERENCE_PTR_JMP;
 			}
 			ref.addressVA = (DWORD_PTR)instruction->addr;
-			ref.instructionSize = instruction->size;
+			ref.instructionSize = instruction->insn.length;
 
 #ifdef _WIN64
-			if (instruction->flags & FLAG_RIP_RELATIVE)
+			if (instruction->ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY && instruction->ops[0].mem.base == ZYDIS_REGISTER_RIP)
 			{
-
+				ZyanU64 ripTarget = 0;
+				if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction->insn, &instruction->ops[0], instruction->addr, &ripTarget)))
+				{
 #ifdef DEBUG_COMMENTS
-				distorm_format(&ProcessAccessHelp::decomposerCi, instruction, &inst);
-				DebugOutput(PRINTF_DWORD_PTR_FULL " " PRINTF_DWORD_PTR_FULL " %s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, (DWORD_PTR)instruction->addr, ImageBase, inst.mnemonic.p, inst.operands.p, instruction->ops[0].type, instruction->size, INSTRUCTION_GET_RIP_TARGET(instruction));
+					disasm_format_insn(instruction->addr, instruction->bytes, &instruction->insn, instruction->ops, ProcessAccessHelp::is64, &inst);
+					DebugOutput(PRINTF_DWORD_PTR_FULL " " PRINTF_DWORD_PTR_FULL " %s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, (DWORD_PTR)instruction->addr, ImageBase, inst.mnemonic.p, inst.operands.p, instruction->ops[0].type, instruction->insn.length, (DWORD_PTR)ripTarget);
 #endif
 
-				if (INSTRUCTION_GET_RIP_TARGET(instruction) >= IatAddressVA && INSTRUCTION_GET_RIP_TARGET(instruction) < (IatAddressVA + IatSize))
-				{
-					ref.targetPointer = INSTRUCTION_GET_RIP_TARGET(instruction);
+					if ((DWORD_PTR)ripTarget >= IatAddressVA && (DWORD_PTR)ripTarget < (IatAddressVA + IatSize))
+					{
+						ref.targetPointer = (DWORD_PTR)ripTarget;
 
-					getIatEntryAddress(&ref);
+						getIatEntryAddress(&ref);
 
-					//DebugOutput("iat entry "PRINTF_DWORD_PTR_FULL,ref.targetAddressInIat);
+						//DebugOutput("iat entry "PRINTF_DWORD_PTR_FULL,ref.targetAddressInIat);
 
-					iatReferenceList.push_back(ref);
+						iatReferenceList.push_back(ref);
+					}
 				}
 			}
 #else
 
-			if (instruction->ops[0].type == O_DISP)
+			if (instruction->ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+				instruction->ops[0].mem.base == ZYDIS_REGISTER_NONE &&
+				instruction->ops[0].mem.index == ZYDIS_REGISTER_NONE &&
+				instruction->ops[0].mem.disp.has_displacement)
 			{
+				DWORD_PTR dispVal = (DWORD_PTR)instruction->ops[0].mem.disp.value;
 				//jmp dword ptr || call dword ptr
 #ifdef DEBUG_COMMENTS
-				distorm_format(&ProcessAccessHelp::decomposerCi, instruction, &inst);
-				DebugOutput(PRINTF_DWORD_PTR_FULL " " PRINTF_DWORD_PTR_FULL " %s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, (DWORD_PTR)instruction->addr, ImageBase, inst.mnemonic.p, inst.operands.p, instruction->ops[0].type, instruction->size, instruction->disp);
+				disasm_format_insn(instruction->addr, instruction->bytes, &instruction->insn, instruction->ops, ProcessAccessHelp::is64, &inst);
+				DebugOutput(PRINTF_DWORD_PTR_FULL " " PRINTF_DWORD_PTR_FULL " %s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, (DWORD_PTR)instruction->addr, ImageBase, inst.mnemonic.p, inst.operands.p, instruction->ops[0].type, instruction->insn.length, dispVal);
 #endif
 				
-				if (instruction->disp >= IatAddressVA && instruction->disp < (IatAddressVA + IatSize))
+				if (dispVal >= IatAddressVA && dispVal < (IatAddressVA + IatSize))
 				{
-					ref.targetPointer = (DWORD_PTR)instruction->disp;
+					ref.targetPointer = dispVal;
 					
 					getIatEntryAddress(&ref);
 
@@ -454,46 +442,28 @@ void IATReferenceScan::printDirectImportLog()
 	DebugOutput("------------------------------------------------------------");
 }
 
-void IATReferenceScan::findDirectIatReferenceCallJmp( _DInst * instruction )
+void IATReferenceScan::findDirectIatReferenceCallJmp( ScyllaInsn * instruction )
 {
 	IATReference ref;
 
-	if (META_GET_FC(instruction->meta) == FC_CALL || META_GET_FC(instruction->meta) == FC_UNC_BRANCH)
+	if (instruction->insn.meta.category == ZYDIS_CATEGORY_CALL || instruction->insn.meta.category == ZYDIS_CATEGORY_UNCOND_BR)
 	{
-		if ((instruction->size >= 5) && (instruction->ops[0].type == O_PC)) //CALL/JMP 0x00000000
+		if (instruction->insn.length >= 5 && instruction->insn.operand_count_visible > 0 &&
+			instruction->ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && instruction->ops[0].imm.is_relative) //CALL/JMP 0x00000000
 		{
-			if (META_GET_FC(instruction->meta) == FC_CALL)
+			ZyanU64 target = 0;
+			if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction->insn, &instruction->ops[0], instruction->addr, &target)))
 			{
-				ref.type = IAT_REFERENCE_DIRECT_CALL;
-			}
-			else
-			{
-				ref.type = IAT_REFERENCE_DIRECT_JMP;
-			}
-			
-			ref.targetAddressInIat = (DWORD_PTR)INSTRUCTION_GET_TARGET(instruction);
-
-			checkMemoryRangeAndAddToList(&ref, instruction);
-		}
-	}
-}
-
-void IATReferenceScan::findDirectIatReferenceMov( _DInst * instruction )
-{
-	IATReference ref;
-	ref.type = IAT_REFERENCE_DIRECT_MOV;
-
-	if (instruction->opcode == I_MOV)
-	{
-#ifdef _WIN64
-		if (instruction->size >= 7) //MOV REGISTER, 0xFFFFFFFFFFFFFFFF
-#else
-		if (instruction->size >= 5) //MOV REGISTER, 0xFFFFFFFF
-#endif
-		{
-			if (instruction->ops[0].type == O_REG && instruction->ops[1].type == O_IMM)
-			{
-				ref.targetAddressInIat = (DWORD_PTR)instruction->imm.qword;
+				if (instruction->insn.meta.category == ZYDIS_CATEGORY_CALL)
+				{
+					ref.type = IAT_REFERENCE_DIRECT_CALL;
+				}
+				else
+				{
+					ref.type = IAT_REFERENCE_DIRECT_JMP;
+				}
+				
+				ref.targetAddressInIat = (DWORD_PTR)target;
 
 				checkMemoryRangeAndAddToList(&ref, instruction);
 			}
@@ -501,39 +471,70 @@ void IATReferenceScan::findDirectIatReferenceMov( _DInst * instruction )
 	}
 }
 
-void IATReferenceScan::findDirectIatReferencePush( _DInst * instruction )
+void IATReferenceScan::findDirectIatReferenceMov( ScyllaInsn * instruction )
+{
+	IATReference ref;
+	ref.type = IAT_REFERENCE_DIRECT_MOV;
+
+	if (instruction->insn.mnemonic == ZYDIS_MNEMONIC_MOV)
+	{
+#ifdef _WIN64
+		if (instruction->insn.length >= 7) //MOV REGISTER, 0xFFFFFFFFFFFFFFFF
+#else
+		if (instruction->insn.length >= 5) //MOV REGISTER, 0xFFFFFFFF
+#endif
+		{
+			if (instruction->insn.operand_count_visible >= 2 &&
+				instruction->ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+				instruction->ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+			{
+				ref.targetAddressInIat = (DWORD_PTR)instruction->ops[1].imm.value.u;
+
+				checkMemoryRangeAndAddToList(&ref, instruction);
+			}
+		}
+	}
+}
+
+void IATReferenceScan::findDirectIatReferencePush( ScyllaInsn * instruction )
 {
 	IATReference ref;
 	ref.type = IAT_REFERENCE_DIRECT_PUSH;
 
-	if (instruction->size >= 5 && instruction->opcode == I_PUSH)
+	if (instruction->insn.length >= 5 && instruction->insn.mnemonic == ZYDIS_MNEMONIC_PUSH &&
+		instruction->insn.operand_count_visible > 0 && instruction->ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
 	{
-		ref.targetAddressInIat = (DWORD_PTR)instruction->imm.qword;
+		ref.targetAddressInIat = (DWORD_PTR)instruction->ops[0].imm.value.u;
 
 		checkMemoryRangeAndAddToList(&ref, instruction);
 	}
 }
 
-void IATReferenceScan::findDirectIatReferenceLea( _DInst * instruction )
+void IATReferenceScan::findDirectIatReferenceLea( ScyllaInsn * instruction )
 {
 	IATReference ref;
 	ref.type = IAT_REFERENCE_DIRECT_LEA;
 
-	if (instruction->size >= 5 && instruction->opcode == I_LEA)
+	if (instruction->insn.length >= 5 && instruction->insn.mnemonic == ZYDIS_MNEMONIC_LEA)
 	{
-		if (instruction->ops[0].type == O_REG && instruction->ops[1].type == O_DISP) //LEA EDX, [0xb58bb8]
+		if (instruction->insn.operand_count_visible >= 2 &&
+			instruction->ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+			instruction->ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+			instruction->ops[1].mem.base == ZYDIS_REGISTER_NONE &&
+			instruction->ops[1].mem.index == ZYDIS_REGISTER_NONE &&
+			instruction->ops[1].mem.disp.has_displacement) //LEA EDX, [0xb58bb8]
 		{
-			ref.targetAddressInIat = (DWORD_PTR)instruction->disp;
+			ref.targetAddressInIat = (DWORD_PTR)instruction->ops[1].mem.disp.value;
 
 			checkMemoryRangeAndAddToList(&ref, instruction);
 		}
 	}
 }
 
-void IATReferenceScan::checkMemoryRangeAndAddToList( IATReference * ref, _DInst * instruction )
+void IATReferenceScan::checkMemoryRangeAndAddToList( IATReference * ref, ScyllaInsn * instruction )
 {
 #ifdef DEBUG_COMMENTS
-	_DecodedInst inst;
+	DISASM_INST inst;
 #endif
 
 	if (ref->targetAddressInIat > 0x000FFFFF && ref->targetAddressInIat != (DWORD_PTR)-1)
@@ -546,12 +547,12 @@ void IATReferenceScan::checkMemoryRangeAndAddToList( IATReference * ref, _DInst 
 				if (apiReader->getApiByVirtualAddress(ref->targetAddressInIat, &isSuspect) != 0)
 				{
 					ref->addressVA = (DWORD_PTR)instruction->addr;
-					ref->instructionSize = instruction->size;
+					ref->instructionSize = instruction->insn.length;
 					ref->targetPointer = lookUpIatForPointer(ref->targetAddressInIat);
 
 #ifdef DEBUG_COMMENTS
-					distorm_format(&ProcessAccessHelp::decomposerCi, instruction, &inst);
-					DebugOutput(PRINTF_DWORD_PTR_FULL " " PRINTF_DWORD_PTR_FULL " %s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL,(DWORD_PTR)instruction->addr, ImageBase, inst.mnemonic.p, inst.operands.p, instruction->ops[0].type, instruction->size, ref->targetAddressInIat);
+					disasm_format_insn(instruction->addr, instruction->bytes, &instruction->insn, instruction->ops, ProcessAccessHelp::is64, &inst);
+					DebugOutput(PRINTF_DWORD_PTR_FULL " " PRINTF_DWORD_PTR_FULL " %s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL,(DWORD_PTR)instruction->addr, ImageBase, inst.mnemonic.p, inst.operands.p, instruction->ops[0].type, instruction->insn.length, ref->targetAddressInIat);
 #endif
 					iatDirectImportList.push_back(*ref);
 				}

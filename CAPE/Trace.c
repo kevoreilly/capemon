@@ -17,7 +17,7 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 */
 //#define DEBUG_COMMENTS
 #include <stdio.h>
-#include <distorm.h>
+#include <disasm.h>
 #include "..\hooking.h"
 #include "..\hooks.h"
 #include "..\misc.h"
@@ -78,7 +78,7 @@ BOOL DoSetSingleStepMode(int Register, PCONTEXT Context, PVOID Handler)
 	return SetSingleStepMode(Context, Handler);
 }
 
-VOID TraceOutput(PVOID Address, _DecodedInst DecodedInstruction)
+VOID TraceOutput(PVOID Address, DISASM_INST DecodedInstruction)
 {
 #ifdef _WIN64
 	DebuggerOutput("0x%p  %-24s %-6s%-4s%-30s", Address, (char*)_strupr(DecodedInstruction.instructionHex.p), DecodedInstruction.mnemonic.p, DecodedInstruction.operands.length != 0 ? " " : "", DecodedInstruction.operands.p);
@@ -87,41 +87,40 @@ VOID TraceOutput(PVOID Address, _DecodedInst DecodedInstruction)
 #endif
 }
 
-VOID TraceOutputFuncName(PVOID Address, _DecodedInst DecodedInstruction, char* FuncName)
+VOID TraceOutputFuncName(PVOID Address, DISASM_INST DecodedInstruction, char* FuncName)
 {
 	DebuggerOutput("0x%p  %-24s %-6s%-4s%-30s", Address, (char*)_strupr(DecodedInstruction.instructionHex.p), DecodedInstruction.mnemonic.p, DecodedInstruction.operands.length != 0 ? " " : "", FuncName);
 }
 
-VOID TraceOutputFullName(PVOID Address, _DecodedInst DecodedInstruction, LPCWSTR ModuleName, char* FuncName)
+VOID TraceOutputFullName(PVOID Address, DISASM_INST DecodedInstruction, LPCWSTR ModuleName, char* FuncName)
 {
 	PCWSTR Ext = wcsrchr(ModuleName, L'.');
 	int len = Ext ? (int)(Ext - ModuleName) : (int)wcslen(ModuleName);
 	DebuggerOutput("0x%p  %-24s %-6s%-4s%.*ws::%-20s", Address, (char*)_strupr(DecodedInstruction.instructionHex.p), DecodedInstruction.mnemonic.p, DecodedInstruction.operands.length != 0 ? " " : "", len, ModuleName, FuncName);
 }
 
-VOID TraceOutputFuncAddress(PVOID Address, _DecodedInst DecodedInstruction, PVOID FuncAddress)
+VOID TraceOutputFuncAddress(PVOID Address, DISASM_INST DecodedInstruction, PVOID FuncAddress)
 {
 	DebuggerOutput("0x%p  %-24s %-6s%-4s0x%-28p", Address, (char*)_strupr(DecodedInstruction.instructionHex.p), DecodedInstruction.mnemonic.p, DecodedInstruction.operands.length != 0 ? " " : "", FuncAddress);
 }
 
 void DoTraceOutput(PVOID Address)
 {
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 
 #ifdef _WIN64
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 
 	if (!Address || !IsAddressAccessible(Address))
 		return;
 
-	Result = distorm_decode(Offset, (const unsigned char*)Address, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+	disasm_decode_text(Offset, Address, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	if (!DecodedInstruction.size)
 		return;
@@ -557,7 +556,7 @@ PVOID GetPointer(char* PointerString)
 	return Value;
 }
 
-PVOID GetTarget(PCONTEXT Context, _DecodedInst DecodedInstruction)
+PVOID GetTarget(PCONTEXT Context, DISASM_INST DecodedInstruction)
 {
 	if (!DecodedInstruction.operands.p)
 		return NULL;
@@ -972,21 +971,20 @@ void SetOperand(PCONTEXT Context, PCHAR Operand, PVOID Target)
 void SkipInstruction(PCONTEXT Context)
 {
 	PVOID CIP;
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 
 #ifdef _WIN64
 	CIP = (PVOID)Context->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	CIP = (PVOID)Context->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 	if (CIP)
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	if (!DecodedInstruction.size)
 		return;
@@ -1003,22 +1001,21 @@ void SkipInstruction(PCONTEXT Context)
 void NopInstruction(PCONTEXT Context)
 {
 	PVOID CIP;
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 	DWORD OldProtect;
 
 #ifdef _WIN64
 	CIP = (PVOID)Context->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	CIP = (PVOID)Context->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 	if (CIP)
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	if (!DecodedInstruction.size)
 		return;
@@ -1034,22 +1031,21 @@ void NopInstruction(PCONTEXT Context)
 void WriteRet(PCONTEXT Context)
 {
 	PVOID CIP;
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 	DWORD OldProtect;
 
 #ifdef _WIN64
 	CIP = (PVOID)Context->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	CIP = (PVOID)Context->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 	if (CIP)
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	if (!DecodedInstruction.size)
 		return;
@@ -1065,23 +1061,22 @@ void WriteRet(PCONTEXT Context)
 BOOL ProcessOEP(struct _EXCEPTION_POINTERS* ExceptionInfo)
 {
 	PVOID CIP, AllocationBase;
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 
 #ifdef _WIN64
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 	AllocationBase = GetAllocationBase(CIP);
 	StopTrace = FALSE;
 
-	Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+	disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	TraceOutput(CIP, DecodedInstruction);
 
@@ -1132,7 +1127,7 @@ BOOL DoStepOver(PCHAR FunctionName)
 	return FALSE;
 }
 
-void ActionDispatcher(struct _EXCEPTION_POINTERS* ExceptionInfo, _DecodedInst DecodedInstruction, PCHAR Action)
+void ActionDispatcher(struct _EXCEPTION_POINTERS* ExceptionInfo, DISASM_INST DecodedInstruction, PCHAR Action)
 {
 	// This could be further optimised per action but this is safe at least
 	ReDisassemble = TRUE;
@@ -2000,7 +1995,7 @@ void ActionDispatcher(struct _EXCEPTION_POINTERS* ExceptionInfo, _DecodedInst De
 	return;
 }
 
-void InstructionHandler(struct _EXCEPTION_POINTERS* ExceptionInfo, _DecodedInst DecodedInstruction, BOOL* StepOver, BOOL* ForceStepOver)
+void InstructionHandler(struct _EXCEPTION_POINTERS* ExceptionInfo, DISASM_INST DecodedInstruction, BOOL* StepOver, BOOL* ForceStepOver)
 {
 #ifdef _WIN64
 	PVOID CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
@@ -2299,18 +2294,17 @@ BOOL Trace(struct _EXCEPTION_POINTERS* ExceptionInfo)
 	TraceRunning = TRUE;
 	BOOL StepOver = FALSE, ForceStepOver = FALSE;
 
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 
 #ifdef _WIN64
 	PVOID CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	PVOID CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 
 	FilterTrace = FALSE;
@@ -2373,7 +2367,7 @@ BOOL Trace(struct _EXCEPTION_POINTERS* ExceptionInfo)
 	if (g_config.branch_trace && IsAddressAccessible((PVOID)ExceptionInfo->ExceptionRecord->ExceptionInformation[0]))
 	{
 		PVOID LastBranchFromIp = (PVOID)ExceptionInfo->ExceptionRecord->ExceptionInformation[0];
-		Result = distorm_decode(Offset, (const unsigned char*)LastBranchFromIp, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, LastBranchFromIp, CHUNKSIZE, DecodeType, &DecodedInstruction);
 #ifdef _WIN64
 		ExceptionInfo->ContextRecord->Rip = (DWORD64)LastBranchFromIp;
 		InstructionHandler(ExceptionInfo, DecodedInstruction, &StepOver, &ForceStepOver);
@@ -2439,7 +2433,7 @@ BOOL Trace(struct _EXCEPTION_POINTERS* ExceptionInfo)
 
 	// Instruction disassembly
 	if (CIP)
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	// Instruction handling
 	InstructionHandler(ExceptionInfo, DecodedInstruction, &StepOver, &ForceStepOver);
@@ -2484,18 +2478,17 @@ BOOL SimpleTrace(struct _EXCEPTION_POINTERS* ExceptionInfo)
 {
 	PVOID CIP;
 
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 
 #ifdef _WIN64
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 
 	StepCount++;
@@ -2513,7 +2506,7 @@ BOOL SimpleTrace(struct _EXCEPTION_POINTERS* ExceptionInfo)
 	DebuggerOutput("\n");
 
 	if (CIP)
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	TraceOutput(CIP, DecodedInstruction);
 
@@ -2528,18 +2521,17 @@ BOOL SimpleTrace(struct _EXCEPTION_POINTERS* ExceptionInfo)
 BOOL StepOutCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINTERS* ExceptionInfo)
 {
 	PVOID CIP;
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned DecodedInstructionsCount = 0;
 
 #ifdef _WIN64
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 
 	if (!is_in_dll_range((ULONG_PTR)CIP) || g_config.trace_all || g_config.break_on_apiname)
@@ -2549,7 +2541,7 @@ BOOL StepOutCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINTERS
 
 	DebuggerOutput("StepOutCallback: Breakpoint hit by instruction at 0x%p\n", CIP);
 
-	Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+	disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 	TraceOutput(CIP, DecodedInstruction);
 
 	return TRUE;
@@ -2557,10 +2549,9 @@ BOOL StepOutCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINTERS
 
 BOOL BreakpointCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINTERS* ExceptionInfo)
 {
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int bp, DecodedInstructionsCount = 0;
 	BOOL StepOver = FALSE, ForceStepOver = FALSE;
 
@@ -2624,10 +2615,10 @@ BOOL BreakpointCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINT
 
 #ifdef _WIN64
 	PVOID CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	PVOID CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 
 	if (g_config.log_breakpoints)
@@ -2708,10 +2699,10 @@ BOOL BreakpointCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINT
 	if (g_config.step_out)
 	{
 		unsigned int Register = 1, Delta = 0, ChunkSize = 0x300, MaxInstructions = 0x100;	// Size of code to disassemble to search for ret
-		_DecodedInst DecodedInstructions[0x100];
+		DISASM_INST DecodedInstructions[0x100];
 
 		memset(&DecodedInstructions, 0, sizeof(DecodedInstructions));
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, ChunkSize, DecodeType, DecodedInstructions, MaxInstructions, &DecodedInstructionsCount);
+		DecodedInstructionsCount = disasm_decode_buffer_text(Offset, CIP, ChunkSize, DecodeType, DecodedInstructions, MaxInstructions);
 
 #ifdef _WIN64
 		DebugOutput("BreakpointCallback: Searching for ret instruction to step-out from 0x%p (0x%x instructions) (0x%p).\n", CIP, DecodedInstructionsCount, *(DWORD_PTR*)((BYTE*) ExceptionInfo->ContextRecord->Rbp+8));
@@ -2739,7 +2730,7 @@ BOOL BreakpointCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINT
 
 	// We disassemble once for the action dispatcher
 	if (CIP)
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	ReDisassemble = FALSE;
 
@@ -2765,7 +2756,7 @@ BOOL BreakpointCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINT
 		CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
 #endif
 		if (CIP)
-			Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+			disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 	}
 
 	// Instruction handling
@@ -2806,10 +2797,9 @@ BOOL BreakpointCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINT
 BOOL SimpleCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINTERS* ExceptionInfo)
 {
 	PVOID CIP;
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 
 	if (pBreakpointInfo == NULL)
@@ -2828,14 +2818,14 @@ BOOL SimpleCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINTERS*
 
 #ifdef _WIN64
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 
 	if (CIP)
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	TraceOutput(CIP, DecodedInstruction);
 
@@ -2859,10 +2849,9 @@ BOOL SimpleCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINTERS*
 BOOL SoftwareBreakpointCallback(struct _EXCEPTION_POINTERS* ExceptionInfo)
 {
 	PVOID CIP;
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 	BOOL StepOver = FALSE, ForceStepOver = FALSE;
 
@@ -2874,10 +2863,10 @@ BOOL SoftwareBreakpointCallback(struct _EXCEPTION_POINTERS* ExceptionInfo)
 
 #ifdef _WIN64
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 
 	if (g_config.log_breakpoints)
@@ -2908,7 +2897,7 @@ BOOL SoftwareBreakpointCallback(struct _EXCEPTION_POINTERS* ExceptionInfo)
 
 	// We disassemble once for the action dispatcher
 	if (CIP)
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	ReDisassemble = FALSE;
 
@@ -2928,7 +2917,7 @@ BOOL SoftwareBreakpointCallback(struct _EXCEPTION_POINTERS* ExceptionInfo)
 		CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
 #endif
 		if (CIP)
-			Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+			disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 	}
 
 	// Instruction handling
@@ -2967,10 +2956,9 @@ BOOL SoftwareBreakpointCallback(struct _EXCEPTION_POINTERS* ExceptionInfo)
 BOOL GuardPageCallback(struct _EXCEPTION_POINTERS* ExceptionInfo)
 {
 	PVOID CIP;
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
+	int DecodeType;
+	uint64_t Offset = 0;
+	DISASM_INST DecodedInstruction;
 	unsigned int DecodedInstructionsCount = 0;
 	BOOL StepOver = FALSE, ForceStepOver = FALSE;
 
@@ -2982,10 +2970,10 @@ BOOL GuardPageCallback(struct _EXCEPTION_POINTERS* ExceptionInfo)
 
 #ifdef _WIN64
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
-	DecodeType = Decode64Bits;
+	DecodeType = 1;
 #else
 	CIP = (PVOID)ExceptionInfo->ContextRecord->Eip;
-	DecodeType = Decode32Bits;
+	DecodeType = 0;
 #endif
 
 	if (g_config.log_breakpoints)
@@ -3015,7 +3003,7 @@ BOOL GuardPageCallback(struct _EXCEPTION_POINTERS* ExceptionInfo)
 		DebuggerOutput("\n");
 
 	if (CIP)
-		Result = distorm_decode(Offset, (const unsigned char*)CIP, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		disasm_decode_text(Offset, CIP, CHUNKSIZE, DecodeType, &DecodedInstruction);
 
 	// Instruction handling
 	InstructionHandler(ExceptionInfo, DecodedInstruction, &StepOver, &ForceStepOver);

@@ -192,37 +192,19 @@
     <ClCompile Include="hooking.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="distorm\src\decoder.c">
+    <ClCompile Include="zydis\disasm.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="distorm\src\distorm.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="distorm\src\instructions.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="distorm\src\insts.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="distorm\src\mnemonics.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="distorm\src\operands.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="distorm\src\prefix.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="distorm\src\textdefs.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="distorm\src\wstring.c">
+    <ClCompile Include="zydis\Zydis.c">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="CAPE\CAPE.c">
       <Filter>Source Files\CAPE</Filter>
     </ClCompile>
     <ClCompile Include="CAPE\Debugger.c">
+      <Filter>Source Files\CAPE</Filter>
+    </ClCompile>
+    <ClCompile Include="CAPE\Emulator.c">
       <Filter>Source Files\CAPE</Filter>
     </ClCompile>
     <ClCompile Include="CAPE\Output.c">
@@ -368,40 +350,19 @@
     <ClInclude Include="alloc.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="distorm\include\distorm.h">
+    <ClInclude Include="zydis\disasm.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="distorm\include\mnemonics.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="distorm\src\decoder.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="distorm\src\instructions.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="distorm\src\insts.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="distorm\src\operands.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="distorm\src\prefix.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="distorm\src\textdefs.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="distorm\src\wstring.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="distorm\src\x86defs.h">
+    <ClInclude Include="zydis\Zydis.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CAPE\CAPE.h">
       <Filter>Header Files\CAPE</Filter>
     </ClInclude>
     <ClInclude Include="CAPE\Debugger.h">
+      <Filter>Header Files\CAPE</Filter>
+    </ClInclude>
+    <ClInclude Include="CAPE\Emulator.h">
       <Filter>Header Files\CAPE</Filter>
     </ClInclude>
     <ClInclude Include="CAPE\Scylla\DeviceNameResolver.h">

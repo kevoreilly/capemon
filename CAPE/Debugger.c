@@ -677,6 +677,10 @@ LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo)
 		// If not it's a single-step
 		if (bp == NUMBER_OF_DEBUG_REGISTERS)
 		{
+			hook_thread_state_t *state = hook_thread_state();
+			if (state)
+				state->step_ip = NULL;
+
 			// Step-over of a disarmed software breakpoint is tracked per thread and needs no THREADBREAKPOINTS
 			if (SoftBPPendingForThread())
 				RestoreSoftwareBreakpoint(ExceptionInfo);
@@ -844,62 +848,23 @@ LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo)
 		if (TraceRunning)
 			BreakOnNtContinue = TRUE;
 	}
+#ifdef DEBUG_COMMENTS
 	else if (ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION || ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION)
 	{
-#if defined(_WIN64) || defined(DEBUG_COMMENTS)
-		_DecodedInst instruction;
-#endif
+		DISASM_INST instruction;
 #ifdef _WIN64
-		if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Rip) && !stricmp("rdtscp", instruction.mnemonic.p)) {
-			if (g_config.nop_rdtscp)
-			{
-				DWORD OldProtect;
-				VirtualProtect((PVOID)ExceptionInfo->ContextRecord->Rip, 3, PAGE_EXECUTE_READWRITE, &OldProtect);
-				memcpy((PVOID)ExceptionInfo->ContextRecord->Rip, "\x90\x90\x90", 3);
-				VirtualProtect((PVOID)ExceptionInfo->ContextRecord->Rip, 3, OldProtect, &OldProtect);
-			}
-			else
-			{
-				DWORD64 Timestamp = __rdtsc();
-				ExceptionInfo->ContextRecord->Rax = (DWORD)Timestamp;
-				ExceptionInfo->ContextRecord->Rdx = Timestamp >> 32;
-				ExceptionInfo->ContextRecord->Rip += lde((void*)ExceptionInfo->ContextRecord->Rip);
-			}
-#else
-		// Bug: our distorm fails to dissassemble rdtscp on x86
-		//if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Eip) && !stricmp("rdtscp", instruction.mnemonic.p)) {
-		if (!memcmp((PUCHAR)ExceptionInfo->ContextRecord->Eip, "\x0f\x01\xf9", 3)) {
-			if (g_config.nop_rdtscp)
-			{
-				DWORD OldProtect;
-				VirtualProtect((PVOID)ExceptionInfo->ContextRecord->Eip, 3, PAGE_EXECUTE_READWRITE, &OldProtect);
-				memcpy((PVOID)ExceptionInfo->ContextRecord->Eip, "\x90\x90\x90", 3);
-				VirtualProtect((PVOID)ExceptionInfo->ContextRecord->Eip, 3, OldProtect, &OldProtect);
-			}
-			else
-			{
-				DWORD64 Timestamp = __rdtsc();
-				ExceptionInfo->ContextRecord->Eax = (DWORD)Timestamp;
-				ExceptionInfo->ContextRecord->Edx = Timestamp >> 32;
-				ExceptionInfo->ContextRecord->Eip += lde((void*)ExceptionInfo->ContextRecord->Eip);
-			}
-#endif
-			return EXCEPTION_CONTINUE_EXECUTION;
-		}
-#ifdef DEBUG_COMMENTS
-#ifdef _WIN64
-		else if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Rip))
+		if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Rip))
 			DebugOutput("RtlDispatchException: Unhandled privileged %s instruction at 0x%p\n", instruction.mnemonic.p, ExceptionInfo->ContextRecord->Rip);
 		else
 			DebugOutput("RtlDispatchException: Unhandled privileged instruction at 0x%p\n", ExceptionInfo->ContextRecord->Rip);
 #else
-		else if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Eip))
+		if (ide(&instruction, (void*)ExceptionInfo->ContextRecord->Eip))
 			DebugOutput("RtlDispatchException: Unhandled privileged %s instruction at 0x%p\n", instruction.mnemonic.p, ExceptionInfo->ContextRecord->Eip);
 		else
 			DebugOutput("RtlDispatchException: Unhandled privileged instruction at 0x%p\n", ExceptionInfo->ContextRecord->Eip);
 #endif
-#endif
 	}
+#endif
 	else if (ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION)
 	{
 #ifdef DEBUG_COMMENTS
@@ -1792,6 +1757,14 @@ BOOL SetSingleStepMode(PCONTEXT Context, PVOID Handler)
 #endif
 	SingleStepHandler = (SINGLE_STEP_HANDLER)Handler;
 
+	hook_thread_state_t *state = hook_thread_state();
+	if (state)
+#ifdef _WIN64
+		state->step_ip = (PVOID)Context->Rip;
+#else
+		state->step_ip = (PVOID)Context->Eip;
+#endif
+
 	return TRUE;
 }
 
@@ -1806,6 +1779,10 @@ BOOL ClearSingleStepMode(PCONTEXT Context)
 	Context->EFlags &= ~FL_TF;
 
 	SingleStepHandler = NULL;
+
+	hook_thread_state_t *state = hook_thread_state();
+	if (state)
+		state->step_ip = NULL;
 
 	return TRUE;
 }

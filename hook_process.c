@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "config.h"
 #include "CAPE\CAPE.h"
 #include "CAPE\Debugger.h"
+#include "CAPE\Emulator.h"
 #include "CAPE\Injection.h"
 #include "CAPE\Unpacker.h"
 
@@ -726,6 +727,7 @@ HOOKDEF(NTSTATUS, WINAPI, NtTerminateProcess,
 		Pid = GetCurrentProcessId();
 		process_shutting_down = 1;
 		LOQ_ntstatus("process", "ph", "ProcessHandle", ProcessHandle, "ExitCode", ExitStatus);
+		EmulatorLogSummary();
 		log_free();
 		file_handle_terminate();
 	}
@@ -1524,7 +1526,8 @@ HOOKDEF_NOTAIL(WINAPI, RtlDispatchException,
 	}
 
 	// flush logs prior to handling of an exception without having to register a vectored exception handler
-	log_flush();
+	if (!(g_config.cpu_emulate_mask && ExceptionRecord && ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION))
+		log_flush();
 
 	return TRUE;
 }
@@ -1563,6 +1566,64 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 				return TRUE;
 			}
 		}
+	}
+
+	if (ExceptionRecord && Context &&
+		(ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION ||
+		 ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION)) {
+		DWORD orig_eflags = Context->EFlags;
+		BOOL had_tf = (orig_eflags & FL_TF) ? TRUE : FALSE;
+#ifdef _WIN64
+		ULONG_PTR prev_ip = (ULONG_PTR)Context->Rip;
+#else
+		ULONG_PTR prev_ip = (ULONG_PTR)Context->Eip;
+#endif
+		hook_thread_state_t *state = hook_thread_state();
+		BOOL softbp = state && state->softbp_stepping == (PVOID)prev_ip;
+		BOOL tracing = state && (g_config.branch_trace ? (state->step_ip != NULL) : (state->step_ip == (PVOID)prev_ip));
+
+		// Ensure EmulatorEmulateContext caps batching to 1 instruction while stepping or tracing
+		if (softbp || tracing)
+			Context->EFlags |= FL_TF;
+
+		if (EmulateInstruction(ExceptionRecord, Context)) {
+#ifdef _WIN64
+			ULONG_PTR new_ip = (ULONG_PTR)Context->Rip;
+#else
+			ULONG_PTR new_ip = (ULONG_PTR)Context->Eip;
+#endif
+			if (!softbp && !tracing && !had_tf)
+				return TRUE;
+
+			// In-place patch, or branch tracing a non-branch: nothing has been stepped yet, so re-arm
+			if (new_ip == prev_ip || (g_config.branch_trace && !softbp)) {
+				if (tracing && SingleStepHandler)
+					SetSingleStepMode(Context, SingleStepHandler);
+				else
+					Context->EFlags |= FL_TF;
+				return TRUE;
+			}
+
+			EXCEPTION_RECORD StepRecord;
+			memset(&StepRecord, 0, sizeof(StepRecord));
+			StepRecord.ExceptionCode = EXCEPTION_SINGLE_STEP;
+			StepRecord.ExceptionAddress = (PVOID)new_ip;
+			Context->EFlags &= ~FL_TF;
+			Context->Dr6 = (Context->Dr6 & ~(DWORD_PTR)0xF) | 0x4000;
+
+			if (softbp || tracing) {
+				// CAPE's own step: never forward it to the sample's handlers
+				state->step_ip = NULL;
+				CAPEExceptionDispatcher(&StepRecord, Context);
+				return TRUE;
+			}
+
+			// The sample set TF itself
+			return CAPEExceptionDispatcher(&StepRecord, Context) ? TRUE : Old_RtlDispatchException(&StepRecord, Context);
+		}
+		Context->EFlags = orig_eflags;
+		if (g_config.cpu_emulate_mask && ExceptionRecord->ExceptionCode == STATUS_ILLEGAL_INSTRUCTION)
+			log_flush();
 	}
 
 	if (g_config.log_exceptions && !((ULONG_PTR)ExceptionRecord->ExceptionAddress >= g_our_dll_base && (ULONG_PTR)ExceptionRecord->ExceptionAddress < (g_our_dll_base + g_our_dll_size)) && !(g_config.debugger && SingleStepHandler && (ExceptionRecord->ExceptionCode == EXCEPTION_SINGLE_STEP || ExceptionRecord->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION || ExceptionRecord->ExceptionCode == STATUS_PRIVILEGED_INSTRUCTION))) {
