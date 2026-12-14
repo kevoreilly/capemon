@@ -53,6 +53,18 @@ extern BOOL ProcessDumped;
 
 static BOOL ntdll_protect_logged;
 
+static BOOL is_ntdll_or_tprtdll(const UNICODE_STRING *module_name)
+{
+	size_t chars;
+
+	if (!module_name || !module_name->Buffer || !module_name->Length)
+		return FALSE;
+
+	chars = module_name->Length / sizeof(wchar_t);
+	return (chars == 9 && !_wcsnicmp(module_name->Buffer, L"ntdll.dll", 9)) ||
+		(chars == 11 && !_wcsnicmp(module_name->Buffer, L"tprtdll.dll", 11));
+}
+
 HOOKDEF(HANDLE, WINAPI, CreateToolhelp32Snapshot,
 	__in DWORD dwFlags,
 	__in DWORD th32ProcessID
@@ -1267,7 +1279,7 @@ HOOKDEF(NTSTATUS, WINAPI, NtProtectVirtualMemory,
 		if ((NewAccessProtection & (PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) &&
 			BaseAddress && NumberOfBytesToProtect &&
 			NtCurrentProcess() == ProcessHandle && is_in_dll_range((ULONG_PTR)*BaseAddress)) {
-			if ((g_config.ntdll_protect && module_name->Length && !wcsncmp(module_name->Buffer, L"ntdll.dll", module_name->Length)) ||
+			if ((g_config.ntdll_protect && is_ntdll_or_tprtdll(module_name)) ||
 				(g_config.hook_protect && dll_is_hooked(module_name->Buffer))) {
 				// don't allow writes, this will cause memory access violations that are handled in the RtlDispatchException hook
 				OriginalNewAccessProtection = NewAccessProtection;
@@ -1349,7 +1361,7 @@ HOOKDEF(BOOL, WINAPI, VirtualProtectEx,
 		if ((flNewProtect & (PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) &&
 			lpAddress && dwSize &&
 			GetCurrentProcessId() == our_getprocessid(hProcess) && is_in_dll_range((ULONG_PTR)lpAddress)) {
-			if ((g_config.ntdll_protect && module_name->Length && !wcsncmp(module_name->Buffer, L"ntdll.dll", module_name->Length)) ||
+			if ((g_config.ntdll_protect && is_ntdll_or_tprtdll(module_name)) ||
 				(g_config.hook_protect && dll_is_hooked(module_name->Buffer))) {
 				// don't allow writes, this will cause memory access violations that are handled in the RtlDispatchException hook
 				OriginalNewProtect = flNewProtect;
@@ -1543,7 +1555,7 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 		if (ExceptionRecord && ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && ExceptionRecord->ExceptionFlags == 0 &&
 			ExceptionRecord->NumberParameters == 2 && ExceptionRecord->ExceptionInformation[0] == 1) {
 			UNICODE_STRING *module_name = get_module_name((ULONG_PTR)ExceptionRecord->ExceptionInformation[1]);
-			if ((g_config.ntdll_protect && module_name && module_name->Length && !wcsncmp(module_name->Buffer, L"ntdll.dll", module_name->Length)) ||
+			if ((g_config.ntdll_protect && is_ntdll_or_tprtdll(module_name)) ||
 				(g_config.hook_protect && module_name && dll_is_hooked(module_name->Buffer))) {
 				// if trying to write to protected module, skip the instruction
 				if (!ntdll_protect_logged) {

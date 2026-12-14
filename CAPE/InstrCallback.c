@@ -967,47 +967,41 @@ static BOOL IsIndirectCallPreceding(PBYTE pRet, ULONG_PTR RetStart)
 	return FALSE;
 }
 
-static BOOL IsIndirectSyscall(
+static BOOL IsTprtdllModule(PUNICODE_STRING ModuleName)
+{
+	SIZE_T chars;
+
+	if (!ModuleName || !ModuleName->Buffer || !ModuleName->Length)
+		return FALSE;
+
+	chars = ModuleName->Length / sizeof(WCHAR);
+	return (chars == 11 && !_wcsnicmp(ModuleName->Buffer, L"tprtdll.dll", 11));
+}
+
+static BOOL TryReadSyscallReturnAddress(
 	PVOID CIP,
 	ULONG_PTR Rsp,
 	ULONG_PTR pTEB,
-	PVOID *OutReturnAddress,
-	PVOID *OutStubAddress,
-	PVOID *OutAllocBase)
+	BOOL PreValidatedCip,
+	PVOID *OutReturnAddress)
 {
-	ULONG_PTR cip_addr = (ULONG_PTR)CIP;
+	PBYTE pCip;
 	ULONG_PTR stack_base, stack_limit;
 	PVOID ReturnAddress = NULL;
-	PBYTE pCip, pRet;
-	ULONG_PTR ret_start = 0, ret_end = 0;
-	PVOID ret_alloc_base = NULL;
-	DWORD idx;
-	BOOL in_filtered_stub = FALSE;
 
 	if (OutReturnAddress)
 		*OutReturnAddress = NULL;
-	if (OutStubAddress)
-		*OutStubAddress = NULL;
-	if (OutAllocBase)
-		*OutAllocBase = NULL;
 
-	if (!g_Initialized || !CIP || !pTEB || Rsp < 0x10000)
+	if (!CIP || (ULONG_PTR)CIP < 0x10002 || !pTEB || Rsp < 0x10000)
 		return FALSE;
 
-	// 1. CIP must be inside a filtered system DLL at a 'syscall; ret' (0F 05 C3) or 'int 2Eh; ret' (CD 2E C3) gadget.
-	//    This rejects non-leaf syscalls, NtContinue, and NtCallbackReturn in 3 byte reads without VirtualQuery.
-	for (idx = 0; idx < g_DllCount; idx++)
+	if (!PreValidatedCip)
 	{
-		ULONG_PTR base = g_DllsToFilter[idx].Base;
-		DWORD size = g_DllsToFilter[idx].Size;
-		if (base && size > 3 && cip_addr >= (base + 2) && cip_addr < (base + size))
-		{
-			in_filtered_stub = TRUE;
-			break;
-		}
+		ULONG_PTR cip_start = 0, cip_end = 0;
+		if (!QueryMemoryRange((PVOID)((ULONG_PTR)CIP - 2), &cip_start, &cip_end, NULL, NULL, TRUE) ||
+		    (ULONG_PTR)CIP >= cip_end)
+			return FALSE;
 	}
-	if (!in_filtered_stub)
-		return FALSE;
 
 	pCip = (PBYTE)CIP;
 
@@ -1018,7 +1012,7 @@ static BOOL IsIndirectSyscall(
 		if (!is_syscall_ret && !is_int2e_ret)
 			return FALSE;
 
-		// 2. Validate RSP against NT_TIB stack bounds in 0 syscalls; fall back to VirtualQuery if stack is pivoted.
+		// Validate RSP against NT_TIB stack bounds in 0 syscalls; fall back to VirtualQuery if stack is pivoted.
 		stack_base = *(ULONG_PTR *)(pTEB + 0x08);
 		stack_limit = *(ULONG_PTR *)(pTEB + 0x10);
 		if (stack_limit >= 0x10000 && stack_base > stack_limit &&
@@ -1043,6 +1037,71 @@ static BOOL IsIndirectSyscall(
 
 	if (!ReturnAddress || (ULONG_PTR)ReturnAddress < 0x10000)
 		return FALSE;
+
+	if (OutReturnAddress)
+		*OutReturnAddress = ReturnAddress;
+	return TRUE;
+}
+
+static BOOL TryGetExternalSyscallCaller(
+	PVOID CIP,
+	ULONG_PTR Rsp,
+	ULONG_PTR pTEB,
+	PVOID *OutCaller,
+	PVOID *OutAllocBase)
+{
+	PVOID ReturnAddress = NULL;
+	PVOID ret_alloc_base = NULL;
+
+	if (OutCaller)
+		*OutCaller = NULL;
+	if (OutAllocBase)
+		*OutAllocBase = NULL;
+
+	if (!TryReadSyscallReturnAddress(CIP, Rsp, pTEB, FALSE, &ReturnAddress))
+		return FALSE;
+
+	if (IsAddressInFilteredDlls((ULONG_PTR)ReturnAddress) ||
+	    inside_hook(ReturnAddress) ||
+	    InsideMonitor(NULL, ReturnAddress) ||
+	    is_in_dll_range((ULONG_PTR)ReturnAddress))
+		return FALSE;
+
+	if (!QueryMemoryRange(ReturnAddress, NULL, NULL, &ret_alloc_base, NULL, TRUE))
+		return FALSE;
+
+	if (OutCaller)
+		*OutCaller = ReturnAddress;
+	if (OutAllocBase)
+		*OutAllocBase = ret_alloc_base;
+	return TRUE;
+}
+
+static BOOL IsIndirectSyscallFromGadget(
+	PVOID CIP,
+	ULONG_PTR Rsp,
+	ULONG_PTR pTEB,
+	BOOL PreValidatedCip,
+	PVOID *OutReturnAddress,
+	PVOID *OutStubAddress,
+	PVOID *OutAllocBase)
+{
+	PVOID ReturnAddress = NULL;
+	PBYTE pCip, pRet;
+	ULONG_PTR ret_start = 0, ret_end = 0;
+	PVOID ret_alloc_base = NULL;
+
+	if (OutReturnAddress)
+		*OutReturnAddress = NULL;
+	if (OutStubAddress)
+		*OutStubAddress = NULL;
+	if (OutAllocBase)
+		*OutAllocBase = NULL;
+
+	if (!TryReadSyscallReturnAddress(CIP, Rsp, pTEB, PreValidatedCip, &ReturnAddress))
+		return FALSE;
+
+	pCip = (PBYTE)CIP;
 
 	// 3. Fast lock-free, zero-syscall rejection for system DLLs, monitor code, and hook trampolines.
 	if (IsAddressInFilteredDlls((ULONG_PTR)ReturnAddress) ||
@@ -1159,6 +1218,46 @@ static BOOL IsIndirectSyscall(
 	}
 
 	return FALSE;
+}
+
+static BOOL IsIndirectSyscall(
+	PVOID CIP,
+	ULONG_PTR Rsp,
+	ULONG_PTR pTEB,
+	PVOID *OutReturnAddress,
+	PVOID *OutStubAddress,
+	PVOID *OutAllocBase)
+{
+	ULONG_PTR cip_addr = (ULONG_PTR)CIP;
+	DWORD idx;
+	BOOL in_filtered_stub = FALSE;
+
+	if (OutReturnAddress)
+		*OutReturnAddress = NULL;
+	if (OutStubAddress)
+		*OutStubAddress = NULL;
+	if (OutAllocBase)
+		*OutAllocBase = NULL;
+
+	if (!g_Initialized || !CIP || !pTEB || Rsp < 0x10000)
+		return FALSE;
+
+	// 1. CIP must be inside a filtered system DLL at a 'syscall; ret' (0F 05 C3) or 'int 2Eh; ret' (CD 2E C3) gadget.
+	//    This rejects non-leaf syscalls, NtContinue, and NtCallbackReturn in 3 byte reads without VirtualQuery.
+	for (idx = 0; idx < g_DllCount; idx++)
+	{
+		ULONG_PTR base = g_DllsToFilter[idx].Base;
+		DWORD size = g_DllsToFilter[idx].Size;
+		if (base && size > 3 && cip_addr >= (base + 2) && cip_addr < (base + size))
+		{
+			in_filtered_stub = TRUE;
+			break;
+		}
+	}
+	if (!in_filtered_stub)
+		return FALSE;
+
+	return IsIndirectSyscallFromGadget(CIP, Rsp, pTEB, TRUE, OutReturnAddress, OutStubAddress, OutAllocBase);
 }
 #endif
 
@@ -1611,24 +1710,86 @@ VOID InstrumentationCallback(PVOID CIP, unsigned int ReturnValue)
 
 			AllocationBase = GetAllocationBase((PVOID)CIP);
 			ModuleName = SafeGetModuleBaseName((HMODULE)AllocationBase);
-			Ssn = ScanForSsn((PVOID)CIP);
-			FunctionName = GetNameBySsn(Ssn);
-#ifdef DEBUG_COMMENTS
-			DebugOutput("InstrumentationCallback: Returns to 0x%p, return value %d, ssn %d -> %s)\n", CIP, ReturnValue, Ssn, FunctionName);
-#endif
-			log_syscall(ModuleName, FunctionName, (PVOID)CIP, (DWORD)(DWORD_PTR)ReturnValue);
+#ifdef _WIN64
+			if (IsTprtdllModule(ModuleName))
+			{
+				PVOID CallerRet = NULL;
+				PVOID CallerAllocBase = NULL;
 
-			TrackSyscallCallerRegion(AllocationBase, (PVOID)CIP, FALSE);
+				if (IsIndirectSyscallFromGadget(CIP, Context->Rsp, pTEB, FALSE, &ReturnAddress, &IndirectStub, &IndirectAllocBase))
+				{
+					PUNICODE_STRING CallerMod = SafeGetModuleBaseName((HMODULE)IndirectAllocBase);
+
+					if (IndirectStub != NULL)
+						Ssn = ScanStubForSsn(IndirectStub);
+					else
+						Ssn = ScanForSsn(ReturnAddress);
+
+					FunctionName = Ssn ? GetNameBySsn(Ssn) : NULL;
+					if (!FunctionName)
+					{
+						Ssn = ScanForSsn((PVOID)CIP);
+						FunctionName = GetNameBySsn(Ssn);
+					}
+
+					log_syscall(CallerMod ? CallerMod : ModuleName, FunctionName, ReturnAddress, (DWORD)(DWORD_PTR)ReturnValue);
+					TrackSyscallCallerRegion(IndirectAllocBase ? IndirectAllocBase : AllocationBase, ReturnAddress, TRUE);
+
+					if (NT_SUCCESS((NTSTATUS)ReturnValue) && FunctionName && !strcmp(FunctionName, "NtCreateUserProcess"))
+						HandleSyscallCreateUserProcess(Context, (NTSTATUS)ReturnValue);
+
+					if (g_config.debugger && g_config.break_on_return && FunctionName && !stricmp(FunctionName, g_config.break_on_return))
+					{
+						DebugOutput("Break-on-return: %s indirect syscall via tprtdll detected in thread %d.\n", g_config.break_on_return, GetCurrentThreadId());
+						BreakpointOnReturn(ReturnAddress);
+					}
+				}
+				else
+				{
+					Ssn = ScanForSsn((PVOID)CIP);
+					FunctionName = GetNameBySsn(Ssn);
+#ifdef DEBUG_COMMENTS
+					DebugOutput("InstrumentationCallback: Returns to 0x%p (tprtdll), return value %d, ssn %d -> %s)\n", CIP, ReturnValue, Ssn, FunctionName);
+#endif
+					log_syscall(ModuleName, FunctionName, (PVOID)CIP, (DWORD)(DWORD_PTR)ReturnValue);
+
+					if (TryGetExternalSyscallCaller(CIP, Context->Rsp, pTEB, &CallerRet, &CallerAllocBase))
+						TrackSyscallCallerRegion(CallerAllocBase, CallerRet, FALSE);
+					else
+						TrackSyscallCallerRegion(AllocationBase, (PVOID)CIP, FALSE);
+
+					if (NT_SUCCESS((NTSTATUS)ReturnValue) && FunctionName && !strcmp(FunctionName, "NtCreateUserProcess"))
+						HandleSyscallCreateUserProcess(Context, (NTSTATUS)ReturnValue);
+
+					if (g_config.debugger && g_config.break_on_return && FunctionName && !stricmp(FunctionName, g_config.break_on_return))
+					{
+						DebugOutput("Break-on-return: %s tprtdll syscall detected in thread %d.\n", g_config.break_on_return, GetCurrentThreadId());
+						BreakpointOnReturn(CallerRet ? CallerRet : CIP);
+					}
+				}
+			}
+			else
+#endif
+			{
+				Ssn = ScanForSsn((PVOID)CIP);
+				FunctionName = GetNameBySsn(Ssn);
+#ifdef DEBUG_COMMENTS
+				DebugOutput("InstrumentationCallback: Returns to 0x%p, return value %d, ssn %d -> %s)\n", CIP, ReturnValue, Ssn, FunctionName);
+#endif
+				log_syscall(ModuleName, FunctionName, (PVOID)CIP, (DWORD)(DWORD_PTR)ReturnValue);
+
+				TrackSyscallCallerRegion(AllocationBase, (PVOID)CIP, FALSE);
 
 #ifdef _WIN64
-			if (NT_SUCCESS((NTSTATUS)ReturnValue) && FunctionName && !strcmp(FunctionName, "NtCreateUserProcess"))
-				HandleSyscallCreateUserProcess(Context, (NTSTATUS)ReturnValue);
+				if (NT_SUCCESS((NTSTATUS)ReturnValue) && FunctionName && !strcmp(FunctionName, "NtCreateUserProcess"))
+					HandleSyscallCreateUserProcess(Context, (NTSTATUS)ReturnValue);
 #endif
 
-			if (g_config.debugger && g_config.break_on_return && FunctionName && !stricmp(FunctionName, g_config.break_on_return))
-			{
-				DebugOutput("Break-on-return: %s syscall detected in thread %d.\n", g_config.break_on_return, GetCurrentThreadId());
-				BreakpointOnReturn(CIP);
+				if (g_config.debugger && g_config.break_on_return && FunctionName && !stricmp(FunctionName, g_config.break_on_return))
+				{
+					DebugOutput("Break-on-return: %s syscall detected in thread %d.\n", g_config.break_on_return, GetCurrentThreadId());
+					BreakpointOnReturn(CIP);
+				}
 			}
 
 			hook_info()->disable_count = saved_disable_count;

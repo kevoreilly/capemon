@@ -1808,11 +1808,114 @@ hook_t exe_hooks[] = {
 	HOOK_EXE(FindFixAndRun),
 };
 
+static hook_t *tprtdll_hooks = NULL;
+static unsigned int tprtdll_hooks_arraysize = 0;
+static volatile LONG tprtdll_hooks_init = 0; // 0 = uninit, 1 = building, 2 = ready
+
+static void init_tprtdll_hooks(void)
+{
+	LONG prev;
+	unsigned int i, count = 0, idx = 0;
+	hook_t *clones = NULL;
+
+	if (!hooks || !hooks_arraysize)
+		return;
+
+	prev = InterlockedCompareExchange(&tprtdll_hooks_init, 1, 0);
+	if (prev == 2)
+		return;
+	if (prev == 1) {
+		while (InterlockedCompareExchange(&tprtdll_hooks_init, 0, 0) == 1)
+			YieldProcessor();
+		return;
+	}
+
+	for (i = 0; i < hooks_arraysize; i++) {
+		hook_t *src = hooks + i;
+		if (!src->library || wcsicmp(src->library, L"ntdll"))
+			continue;
+		if (!src->funcname || !((src->funcname[0] == 'N' && src->funcname[1] == 't') ||
+			(src->funcname[0] == 'Z' && src->funcname[1] == 'w')))
+			continue;
+		// Only mirror stubs whose ntdll Old_* trampoline is already populated,
+		// since cloned tprtdll hooks intentionally leave old_func NULL to avoid
+		// overwriting Old_* with a pointer that dangles if tprtdll.dll unloads.
+		if (src->old_func && !*src->old_func)
+			continue;
+		count++;
+	}
+
+	if (count) {
+		clones = calloc(count, sizeof(hook_t));
+		if (clones) {
+			for (i = 0; i < hooks_arraysize && idx < count; i++) {
+				hook_t *src = hooks + i;
+				hook_t *dst;
+				if (!src->library || wcsicmp(src->library, L"ntdll"))
+					continue;
+				if (!src->funcname || !((src->funcname[0] == 'N' && src->funcname[1] == 't') ||
+					(src->funcname[0] == 'Z' && src->funcname[1] == 'w')))
+					continue;
+				if (src->old_func && !*src->old_func)
+					continue;
+				dst = clones + idx++;
+				*dst = *src;
+				dst->library = L"tprtdll";
+				dst->addr = NULL;
+				dst->hook_addr = NULL;
+				dst->old_func = NULL;
+				dst->is_hooked = 0;
+				dst->hookdata = NULL;
+				dst->hook_timer = 0;
+				dst->counter = 0;
+				dst->rate_counter = 0;
+				dst->hook_disabled = 0;
+			}
+		}
+	}
+
+	tprtdll_hooks = clones;
+	tprtdll_hooks_arraysize = idx;
+	InterlockedExchange(&tprtdll_hooks_init, 2);
+}
+
+static BOOL set_hooks_tprtdll(HMODULE module)
+{
+	HMODULE hmod = module ? module : GetModuleHandleW(L"tprtdll.dll");
+	unsigned int i;
+
+	if (!hmod)
+		return FALSE;
+
+	init_tprtdll_hooks();
+	if (InterlockedCompareExchange(&tprtdll_hooks_init, 0, 0) != 2 || !tprtdll_hooks || !tprtdll_hooks_arraysize)
+		return FALSE;
+
+	for (i = 0; i < tprtdll_hooks_arraysize; i++) {
+		if (g_config.hook_range && i >= g_config.hook_range)
+			break;
+		if (hook_api_module(tprtdll_hooks + i, g_config.hook_type, hmod) < 0)
+			DebugOutput("set_hooks_tprtdll: Unable to hook %s", (tprtdll_hooks + i)->funcname);
+		else if (g_config.hook_range)
+			DebugOutput("set_hooks_tprtdll: Hooked %s", (tprtdll_hooks + i)->funcname);
+	}
+
+	return TRUE;
+}
+
 BOOL inside_hook(LPVOID Address)
 {
 	for (unsigned int i = 0; i < hooks_arraysize; i++) {
 		if ((ULONG_PTR)Address >= (ULONG_PTR)(hooks+i)->hookdata && (ULONG_PTR)Address < (ULONG_PTR)((hooks+i)->hookdata + sizeof(hook_data_t)))
 			return TRUE;
+	}
+
+	if (InterlockedCompareExchange(&tprtdll_hooks_init, 0, 0) == 2 && tprtdll_hooks) {
+		for (unsigned int i = 0; i < tprtdll_hooks_arraysize; i++) {
+			hook_data_t *hd = (tprtdll_hooks + i)->hookdata;
+			if (hd && (ULONG_PTR)Address >= (ULONG_PTR)hd && (ULONG_PTR)Address < ((ULONG_PTR)hd + sizeof(hook_data_t)))
+				return TRUE;
+		}
 	}
 
 	return FALSE;
@@ -1821,6 +1924,8 @@ BOOL inside_hook(LPVOID Address)
 BOOL set_hooks_dll(const wchar_t *library)
 {
 	BOOL ret = FALSE;
+	if (library && !wcsicmp(library, L"tprtdll"))
+		return set_hooks_tprtdll(NULL);
 	for (unsigned int i = 0; i < hooks_arraysize; i++) {
 		if (!wcsicmp((hooks+i)->library, library)) {
 			ret = TRUE;
@@ -1883,6 +1988,9 @@ BOOL dll_is_hooked(const wchar_t *library)
 {
 	if (!library)
 		return FALSE;
+	if ((!wcsicmp(library, L"tprtdll") || !wcsicmp(library, L"tprtdll.dll")) &&
+		InterlockedCompareExchange(&tprtdll_hooks_init, 0, 0) == 2 && tprtdll_hooks_arraysize > 0)
+		return TRUE;
 	BOOL ret = FALSE;
 	for (unsigned int i = 0; i < hooks_arraysize; i++) {
 		if (!wcsicmp((hooks+i)->library, library))
@@ -1924,6 +2032,15 @@ void revalidate_all_hooks(void)
 			(hooks+i)->is_hooked = 0;
 			(hooks+i)->hook_addr = NULL;
 			invalidate_regions_for_hook(hooks+i);
+		}
+	}
+	if (InterlockedCompareExchange(&tprtdll_hooks_init, 0, 0) == 2 && tprtdll_hooks) {
+		for (unsigned int i = 0; i < tprtdll_hooks_arraysize; i++) {
+			if ((tprtdll_hooks+i)->hook_addr && !is_valid_address_range((ULONG_PTR)(tprtdll_hooks+i)->hook_addr, 1)) {
+				(tprtdll_hooks+i)->is_hooked = 0;
+				(tprtdll_hooks+i)->hook_addr = NULL;
+				invalidate_regions_for_hook(tprtdll_hooks+i);
+			}
 		}
 	}
 }
@@ -2151,6 +2268,12 @@ void set_hooks()
 			DebugOutput("set_hooks: Unable to hook %ws::%s", (hooks+i)->library, (hooks+i)->funcname);
 		else
 			Hooked++;
+	}
+
+	{
+		HMODULE hTprtdll = GetModuleHandleW(L"tprtdll.dll");
+		if (hTprtdll)
+			set_hooks_tprtdll(hTprtdll);
 	}
 
 	for (unsigned int i = 0; i < num_suspended_threads; i++) {

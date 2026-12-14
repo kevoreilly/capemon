@@ -792,7 +792,7 @@ static int hook_api_internal(hook_t *h, int type, HMODULE target)
 		delay_loaded = TRUE;
 	}
 
-	if (h->library && !wcscmp(h->library, L"ntdll") && addr[0] == 0xb8) {
+	if (h->library && (!wcscmp(h->library, L"ntdll") || !wcscmp(h->library, L"tprtdll")) && addr[0] == 0xb8) {
 		// hooking a native API, leave in the mov eax, <syscall nr> instruction
 		// as some malware depends on this for direct syscalls
 		// missing a few syscalls is better than crashing and getting no information

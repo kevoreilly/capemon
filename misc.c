@@ -2684,6 +2684,7 @@ BOOLEAN prevent_module_unloading(PVOID BaseAddress) {
 	// e.g. Xenos dll injector (https://github.com/DarthTon/Xenos - def1c2f12307d598e42506a55f1a06ed5e652af0d260aac9572469429f10d04d)
 	wchar_t *whitelist[] = {
 		L"ntdll.dll",
+		L"tprtdll.dll",
 		NULL
 	};
 
@@ -2707,9 +2708,13 @@ void prevent_module_reloading(PVOID *BaseAddress) {
 #ifdef _WIN64
 		L"C:\\Windows\\System32\\ntdll.dll",
 		L"C:\\Windows\\sysnative\\ntdll.dll",
+		L"C:\\Windows\\System32\\tprtdll.dll",
+		L"C:\\Windows\\sysnative\\tprtdll.dll",
 #else
 		L"C:\\Windows\\System32\\ntdll.dll",
 		L"C:\\Windows\\SysWOW64\\ntdll.dll",
+		L"C:\\Windows\\System32\\tprtdll.dll",
+		L"C:\\Windows\\SysWOW64\\tprtdll.dll",
 #endif
 		NULL
 	};
@@ -2755,27 +2760,37 @@ void prevent_module_reloading(PVOID *BaseAddress) {
 void prevent_module_unhooking(PVOID buffer, wchar_t *filename)
 {
 	PUCHAR file_start = NULL, file_end = NULL, mem_start = NULL, mem_end = NULL;
+	HMODULE target_mod = NULL;
 
-	wchar_t *whitelist[] = {
+	struct {
+		const wchar_t *path;
+		const wchar_t *modname;
+	} whitelist[] = {
 #ifdef _WIN64
-		L"\\Device\\HarddiskVolume2\\Windows\\System32\\ntdll.dll",
+		{ L"\\Device\\HarddiskVolume2\\Windows\\System32\\ntdll.dll", L"ntdll.dll" },
+		{ L"\\Device\\HarddiskVolume2\\Windows\\System32\\tprtdll.dll", L"tprtdll.dll" },
 #else
-		L"\\Device\\HarddiskVolume2\\Windows\\SysWOW64\\ntdll.dll",
+		{ L"\\Device\\HarddiskVolume2\\Windows\\SysWOW64\\ntdll.dll", L"ntdll.dll" },
+		{ L"\\Device\\HarddiskVolume2\\Windows\\SysWOW64\\tprtdll.dll", L"tprtdll.dll" },
 #endif
-		NULL
+		{ NULL, NULL }
 	};
 
-	for (int i = 0; whitelist[i]; i++) {
-		if (!wcsicmp(whitelist[i], filename)) {
-			get_section_file_bounds(buffer, ".text", &file_start, &file_end);
+	for (int i = 0; whitelist[i].path; i++) {
+		if (!wcsicmp(whitelist[i].path, filename)) {
+			target_mod = !wcsicmp(whitelist[i].modname, L"ntdll.dll")
+				? (HMODULE)ntdll_base
+				: GetModuleHandleW(whitelist[i].modname);
+			if (target_mod)
+				get_section_file_bounds(buffer, ".text", &file_start, &file_end);
 			break;
 		}
 	}
 
-	if (!file_start)
+	if (!file_start || !target_mod)
 		return;
 
-	if (!get_section_bounds((HMODULE)ntdll_base, ".text", &mem_start, &mem_end))
+	if (!get_section_bounds(target_mod, ".text", &mem_start, &mem_end))
 		return;
 
 	memcpy(file_start, mem_start, (unsigned int)(file_end - file_start));
