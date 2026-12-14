@@ -978,15 +978,14 @@ rebase:
 	}
 
 	// If it looks like this image has already been patched, we bail.
-	if (ImportsSection.VirtualAddress == 0)
+	if (NtHeader.IMPORT_DIRECTORY.VirtualAddress && NtHeader.IMPORT_DIRECTORY.VirtualAddress >= NtHeader.OptionalHeader.SizeOfImage)
 	{
-		DWORD ImportsRVA, ImportsSize, NtSignature;
-		ImportsRVA = NtHeader.IMPORT_DIRECTORY.VirtualAddress;
-		ImportsSize = NtHeader.IMPORT_DIRECTORY.Size;
+		IMAGE_NT_HEADERS Saved;
+		PBYTE SavedAddress = BaseAddress + NtHeader.IMPORT_DIRECTORY.VirtualAddress + NtHeader.IMPORT_DIRECTORY.Size;
 
-		if (!ReadProcessMemory(ProcessHandle, (PBYTE)BaseAddress + ImportsRVA + ImportsSize, &NtSignature, sizeof(DWORD), &BytesRead) || BytesRead < sizeof(DWORD))
-			ErrorOutput("InjectDllViaIAT: Failed to check for PE header after existing import table at 0x%p", (PBYTE)BaseAddress + ImportsRVA + ImportsSize);
-		else if (NtSignature  == IMAGE_NT_SIGNATURE)
+		if (ReadProcessMemory(ProcessHandle, SavedAddress, &Saved, sizeof(Saved), &BytesRead) && BytesRead == sizeof(Saved)
+			&& Saved.Signature == IMAGE_NT_SIGNATURE
+			&& !memcmp(&Saved.FileHeader, &NtHeader.FileHeader, sizeof(IMAGE_FILE_HEADER)))
 		{
 			DebugOutput("InjectDllViaIAT: This image has already been patched.\n");
 			RetVal = 1;
