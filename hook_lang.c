@@ -160,7 +160,7 @@ HOOKDEF(GEOID, WINAPI, GetUserGeoID,
 	__in GEOCLASS GeoClass
 ) {
 	GEOID ret = GeoIDOverride(GeoClass, Old_GetUserGeoID(GeoClass));
-	LOQ_nonzero("system", "ii", "GeoClass", GeoClass, "GeoID", ret);
+	_LOQ(ret != GEOID_NOT_AVAILABLE, "system", "ii", "GeoClass", GeoClass, "GeoID", ret);
 	return ret;
 }
 
@@ -168,7 +168,7 @@ HOOKDEF(GEOID, WINAPI, KernelBase_GetUserGeoID,
 	__in GEOCLASS GeoClass
 ) {
 	GEOID ret = GeoIDOverride(GeoClass, Old_KernelBase_GetUserGeoID(GeoClass));
-	LOQ_nonzero("system", "ii", "GeoClass", GeoClass, "GeoID", ret);
+	_LOQ(ret != GEOID_NOT_AVAILABLE, "system", "ii", "GeoClass", GeoClass, "GeoID", ret);
 	return ret;
 }
 
