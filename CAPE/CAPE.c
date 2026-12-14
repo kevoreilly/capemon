@@ -2777,7 +2777,7 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 #ifdef DEBUG_COMMENTS
 		DebugOutput("VerifyCodeSection: Error allocating memory");
 #endif
-		return RetVal;
+		goto end;
 	}
 
 	SetFilePointer(hFile, FirstSectionHeader.PointerToRawData, 0, FILE_BEGIN);
@@ -2788,7 +2788,7 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 #ifdef DEBUG_COMMENTS
 		ErrorOutput("VerifyCodeSection: Error reading code section of %ws", Path);
 #endif
-		return RetVal;
+		goto end;
 	}
 
 	Relocations = (PIMAGE_BASE_RELOCATION)((PBYTE)ImageBase + NtHeaders.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress);
@@ -2810,21 +2810,20 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 #endif
 			for (ULONG i = 0; i < NumOfRelocs; i++)
 			{
-				if (Reloc[i] > 0)
-				{
-					PUCHAR *RVA = (PUCHAR*)((PBYTE)(DWORD_PTR)Relocations->VirtualAddress + (Reloc[i] & 0x0FFF));
-					DWORD_PTR Offset = (DWORD_PTR)((PBYTE)RVA - pFirstSectionHeader->VirtualAddress);
-					if (Offset < FirstSectionHeader.SizeOfRawData)
+				USHORT Type = Reloc[i] >> 12;
+				DWORD_PTR RVA = (DWORD_PTR)Relocations->VirtualAddress + (Reloc[i] & 0x0FFF);
+				DWORD_PTR Offset = RVA - pFirstSectionHeader->VirtualAddress;
 #ifndef _WIN64
-						(PUCHAR)*((PULONG)((PBYTE)CodeSectionBuffer + Offset)) += (ULONG)((ULONGLONG)Delta);
+				if (Type == IMAGE_REL_BASED_HIGHLOW && Offset < FirstSectionHeader.SizeOfRawData && FirstSectionHeader.SizeOfRawData - Offset >= sizeof(ULONG))
+					*(PULONG)(CodeSectionBuffer + Offset) += (ULONG)Delta;
 #else
-						(PULONGLONG)*((PULONGLONG)(CodeSectionBuffer + Offset)) += (ULONGLONG)Delta;
+				if (Type == IMAGE_REL_BASED_DIR64 && Offset < FirstSectionHeader.SizeOfRawData && FirstSectionHeader.SizeOfRawData - Offset >= sizeof(ULONGLONG))
+					*(PULONGLONG)(CodeSectionBuffer + Offset) += (ULONGLONG)Delta;
 #endif
-				}
 			}
 
-			Relocations = (PIMAGE_BASE_RELOCATION)((PUCHAR)Relocations + Relocations->SizeOfBlock);
 			Size += Relocations->SizeOfBlock;
+			Relocations = (PIMAGE_BASE_RELOCATION)((PUCHAR)Relocations + Relocations->SizeOfBlock);
 		}
 	}
 	__except(EXCEPTION_EXECUTE_HANDLER)
