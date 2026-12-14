@@ -809,6 +809,34 @@ HOOKDEF(void, WINAPI, GetSystemInfo,
 	return;
 }
 
+HOOKDEF(void, WINAPI, GetNativeSystemInfo,
+	__out LPSYSTEM_INFO lpSystemInfo
+) {
+	int ret = 0;
+
+	Old_GetNativeSystemInfo(lpSystemInfo);
+
+	if (!g_config.no_stealth && lpSystemInfo->dwNumberOfProcessors < g_config.spoofed_cpu_count)
+		lpSystemInfo->dwNumberOfProcessors = g_config.spoofed_cpu_count;
+
+	LOQ_void("misc", "");
+
+	return;
+}
+
+HOOKDEF(DWORD, WINAPI, GetActiveProcessorCount,
+	__in WORD GroupNumber
+) {
+	DWORD ret = Old_GetActiveProcessorCount(GroupNumber);
+
+	if (!g_config.no_stealth && ret && ret < g_config.spoofed_cpu_count)
+		ret = g_config.spoofed_cpu_count;
+
+	LOQ_nonzero("misc", "ii", "GroupNumber", GroupNumber, "ProcessorCount", ret);
+
+	return ret;
+}
+
 HOOKDEF(NTSTATUS, WINAPI, NtSetInformationProcess,
 	__in HANDLE ProcessHandle,
 	__in PROCESSINFOCLASS ProcessInformationClass,
@@ -865,7 +893,8 @@ normal_call:
 
 		if (!g_config.no_stealth && SystemInformationClass == SystemBasicInformation && SystemInformationLength >= sizeof(SYSTEM_BASIC_INFORMATION) && NT_SUCCESS(ret)) {
 			PSYSTEM_BASIC_INFORMATION p = (PSYSTEM_BASIC_INFORMATION)SystemInformation;
-			p->NumberOfProcessors = g_config.spoofed_cpu_count;
+			if ((unsigned int)p->NumberOfProcessors < g_config.spoofed_cpu_count)
+				p->NumberOfProcessors = (CCHAR)g_config.spoofed_cpu_count;
 		}
 
 		/* This is nearly arbitrary and simply designed to test whether the Upatre author(s) or others

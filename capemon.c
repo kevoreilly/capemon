@@ -34,6 +34,27 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "bson.h"
 #include "Shlwapi.h"
 
+// Keep PEB->NumberOfProcessors coherent with the spoofed CPU count already
+// returned by GetSystemInfo, NtQuerySystemInformation and WMI (cpu-count).
+// Only ever raises the value. Under WOW64 the 64-bit PEB is updated too.
+#define PEB32_NUMBER_OF_PROCESSORS	0x64
+#define PEB32_IMAGE_BASE			0x08
+#define PEB64_NUMBER_OF_PROCESSORS	0xB8
+#define PEB64_IMAGE_BASE			0x10
+
+typedef NTSTATUS (NTAPI *_NtWow64QueryInformationProcess64)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+
+typedef struct _PROCESS_BASIC_INFORMATION_WOW64 {
+	NTSTATUS ExitStatus;
+	ULONG Pad0;
+	ULONGLONG PebBaseAddress;
+	ULONGLONG AffinityMask;
+	LONG BasePriority;
+	ULONG Pad1;
+	ULONGLONG UniqueProcessId;
+	ULONGLONG InheritedFromUniqueProcessId;
+} PROCESS_BASIC_INFORMATION_WOW64;
+
 // Allow debug mode to be turned on at compilation time.
 #ifdef CUCKOODBG
 #undef CUCKOODBG
@@ -50,22 +71,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // _FULL_STACK_TRACE: stop appending raw stack frames once less than this many bytes
 // remain free in the exception report, so one deep stack cannot fill the whole buffer.
 #define STACK_TRACE_MIN_FREE 0x200
-
-// Append printf-style text to the NUL-terminated string in buf (bufsize bytes in total).
-// Output is truncated to fit and buf is always left NUL-terminated.
-// Does nothing if buf is already full.
-static void append_msg(char *buf, size_t bufsize, const char *fmt, ...)
-{
-	va_list args;
-	size_t len = strnlen(buf, bufsize);
-
-	if (len + 1 >= bufsize)	// no room for any character besides the terminator
-		return;
-
-	va_start(args, fmt);
-	_vsnprintf_s(buf + len, bufsize - len, _TRUNCATE, fmt, args);
-	va_end(args);
-}
 
 char *our_process_path;
 char *our_process_name;
@@ -94,6 +99,73 @@ extern BOOL set_hooks_dll(const wchar_t *library);
 extern void set_hooks_by_export_directory(const wchar_t *exportname, HMODULE module);
 extern void revalidate_all_hooks(void);
 extern void set_hooks();
+
+static void spoof_peb_cpu_count(void)
+{
+	PBYTE peb = (PBYTE)get_peb();
+	// explicit offsets so the PEB64 of WOW64 processes can be handled the same way
+#ifdef _WIN64
+	PULONG pcount = (PULONG)(peb + PEB64_NUMBER_OF_PROCESSORS);
+#else
+	PULONG pcount = (PULONG)(peb + PEB32_NUMBER_OF_PROCESSORS);
+#endif
+	ULONG count = g_config.spoofed_cpu_count, real;
+
+	if (!count)
+		return;
+
+	__try {
+		real = *pcount;
+		if (!real || real >= count)
+			return;
+		*pcount = count;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return;
+	}
+	DebugOutput("PEB NumberOfProcessors %u -> %u", real, count);
+#ifndef _WIN64
+	{
+		BOOL wow64 = FALSE;
+		PROCESS_BASIC_INFORMATION_WOW64 pbi;
+		_NtWow64QueryInformationProcess64 pNtWow64QueryInformationProcess64;
+		if (!IsWow64Process(GetCurrentProcess(), &wow64) || !wow64)
+			return;
+		pNtWow64QueryInformationProcess64 = (_NtWow64QueryInformationProcess64)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtWow64QueryInformationProcess64");
+		if (!pNtWow64QueryInformationProcess64)
+			return;
+		memset(&pbi, 0, sizeof(pbi));
+		if (!NT_SUCCESS(pNtWow64QueryInformationProcess64(GetCurrentProcess(), 0, &pbi, sizeof(pbi), NULL)))
+			return;
+		if (!pbi.PebBaseAddress || pbi.PebBaseAddress > 0xFFFFF000ULL)
+			return;
+		__try {
+			PBYTE peb64 = (PBYTE)(ULONG_PTR)pbi.PebBaseAddress;
+			PULONG pcount64 = (PULONG)(peb64 + PEB64_NUMBER_OF_PROCESSORS);
+			if (*(PULONG)(peb64 + PEB64_IMAGE_BASE) == *(PULONG)(peb + PEB32_IMAGE_BASE) && *pcount64 == real) {
+				*pcount64 = count;
+				DebugOutput("PEB64 NumberOfProcessors %u -> %u", real, count);
+			}
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER) {
+		}
+	}
+#endif
+}
+
+// Append printf-style text to the NUL-terminated string in buf (bufsize bytes in total).
+static void append_msg(char *buf, size_t bufsize, const char *fmt, ...)
+{
+	va_list args;
+	size_t len = strnlen(buf, bufsize);
+
+	if (len + 1 >= bufsize)	// no room for any character besides the terminator
+		return;
+
+	va_start(args, fmt);
+	_vsnprintf_s(buf + len, bufsize - len, _TRUNCATE, fmt, args);
+	va_end(args);
+}
 
 int loader_is_allowed(const char *loader_name)
 {
@@ -782,14 +854,8 @@ BOOL APIENTRY DllMain(HANDLE hModule, DWORD dwReason, LPVOID lpReserved)
 		if (g_config.watchdog)
 			init_watchdog();
 
-#ifndef _WIN64
-		if (!g_config.no_stealth) {
-			/* for people too lazy to setup VMs properly */
-			PEB *peb = get_peb();
-			if (peb->NumberOfProcessors == 1)
-				peb->NumberOfProcessors = 2;
-		}
-#endif
+		if (!g_config.no_stealth)
+			spoof_peb_cpu_count();
 
 		if (!g_config.tlsdump && !g_config.interactive)
 			notify_successful_load();
