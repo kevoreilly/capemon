@@ -42,8 +42,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define PEB64_NUMBER_OF_PROCESSORS	0xB8
 #define PEB64_IMAGE_BASE			0x10
 
-extern void DebugOutput(_In_ LPCTSTR lpOutputString, ...);
-
 typedef NTSTATUS (NTAPI *_NtWow64QueryInformationProcess64)(HANDLE, ULONG, PVOID, ULONG, PULONG);
 
 typedef struct _PROCESS_BASIC_INFORMATION_WOW64 {
@@ -56,6 +54,51 @@ typedef struct _PROCESS_BASIC_INFORMATION_WOW64 {
 	ULONGLONG UniqueProcessId;
 	ULONGLONG InheritedFromUniqueProcessId;
 } PROCESS_BASIC_INFORMATION_WOW64;
+
+// Allow debug mode to be turned on at compilation time.
+#ifdef CUCKOODBG
+#undef CUCKOODBG
+#define CUCKOODBG 1
+#else
+#define CUCKOODBG 0
+#endif
+
+#define WIDE_STRING_LIMIT 32768
+
+// Size of the heap buffer used to build the exception report in capemon_exception_handler().
+#define EXCEPTION_MSG_SIZE WIDE_STRING_LIMIT
+
+// _FULL_STACK_TRACE: stop appending raw stack frames once less than this many bytes
+// remain free in the exception report, so one deep stack cannot fill the whole buffer.
+#define STACK_TRACE_MIN_FREE 0x200
+
+char *our_process_path;
+char *our_process_name;
+char *our_dll_path;
+wchar_t *our_process_path_w;
+wchar_t *our_dll_path_w;
+wchar_t *our_commandline;
+BOOL is_64bit_os;
+
+extern ULONG_PTR ntdll_base;
+extern DWORD ntdll_size;
+extern PVOID ImageBase;
+extern void CAPE_init();
+extern void CAPE_post_init();
+extern SIZE_T GetAllocationSize(PVOID Address);
+extern void DebugOutput(_In_ LPCTSTR lpOutputString, ...);
+extern LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo);
+extern ULONG_PTR base_of_dll_of_interest;
+extern BOOL BreakpointsHit, SetInitialBreakpoints(PVOID ImageBase);
+extern PCHAR GetExportDirectory(PVOID Address);
+extern PCHAR ScanForExport(PVOID Address, SIZE_T ScanMax);
+extern void YaraScan(PVOID Address, SIZE_T Size);
+extern BOOL IsAddressAccessible(PVOID Address);
+
+extern BOOL set_hooks_dll(const wchar_t *library);
+extern void set_hooks_by_export_directory(const wchar_t *exportname, HMODULE module);
+extern void revalidate_all_hooks(void);
+extern void set_hooks();
 
 static void spoof_peb_cpu_count(void)
 {
@@ -110,26 +153,7 @@ static void spoof_peb_cpu_count(void)
 #endif
 }
 
-// Allow debug mode to be turned on at compilation time.
-#ifdef CUCKOODBG
-#undef CUCKOODBG
-#define CUCKOODBG 1
-#else
-#define CUCKOODBG 0
-#endif
-
-#define WIDE_STRING_LIMIT 32768
-
-// Size of the heap buffer used to build the exception report in capemon_exception_handler().
-#define EXCEPTION_MSG_SIZE WIDE_STRING_LIMIT
-
-// _FULL_STACK_TRACE: stop appending raw stack frames once less than this many bytes
-// remain free in the exception report, so one deep stack cannot fill the whole buffer.
-#define STACK_TRACE_MIN_FREE 0x200
-
 // Append printf-style text to the NUL-terminated string in buf (bufsize bytes in total).
-// Output is truncated to fit and buf is always left NUL-terminated.
-// Does nothing if buf is already full.
 static void append_msg(char *buf, size_t bufsize, const char *fmt, ...)
 {
 	va_list args;
@@ -142,34 +166,6 @@ static void append_msg(char *buf, size_t bufsize, const char *fmt, ...)
 	_vsnprintf_s(buf + len, bufsize - len, _TRUNCATE, fmt, args);
 	va_end(args);
 }
-
-char *our_process_path;
-char *our_process_name;
-char *our_dll_path;
-wchar_t *our_process_path_w;
-wchar_t *our_dll_path_w;
-wchar_t *our_commandline;
-BOOL is_64bit_os;
-
-extern ULONG_PTR ntdll_base;
-extern DWORD ntdll_size;
-extern PVOID ImageBase;
-extern void CAPE_init();
-extern void CAPE_post_init();
-extern SIZE_T GetAllocationSize(PVOID Address);
-extern void DebugOutput(_In_ LPCTSTR lpOutputString, ...);
-extern LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo);
-extern ULONG_PTR base_of_dll_of_interest;
-extern BOOL BreakpointsHit, SetInitialBreakpoints(PVOID ImageBase);
-extern PCHAR GetExportDirectory(PVOID Address);
-extern PCHAR ScanForExport(PVOID Address, SIZE_T ScanMax);
-extern void YaraScan(PVOID Address, SIZE_T Size);
-extern BOOL IsAddressAccessible(PVOID Address);
-
-extern BOOL set_hooks_dll(const wchar_t *library);
-extern void set_hooks_by_export_directory(const wchar_t *exportname, HMODULE module);
-extern void revalidate_all_hooks(void);
-extern void set_hooks();
 
 int loader_is_allowed(const char *loader_name)
 {
