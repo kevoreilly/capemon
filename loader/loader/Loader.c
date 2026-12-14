@@ -28,6 +28,8 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 #define MAX_ADDRESS	0x70000000
 #define MAX_RANGE	0x10000000
 
+extern const char g_loader_version[];
+
 SYSTEM_INFO SystemInfo;
 char PipeOutput[MAX_PATH], LogPipe[MAX_PATH];
 BOOL DisableIATPatching, FirstProcess, LoaderSnaps;
@@ -1481,9 +1483,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 #endif
 
 		if (ThreadId)
-			DebugOutput("Loader: Injecting process %d (thread %d) with %s.\n", ProcessId, ThreadId, DllName);
+			DebugOutput("Loader version \"%s\" (%s-bit): Injecting process %d (thread %d) with %s.\n", g_loader_version, sizeof(void*) == 8 ? "64" : "32", ProcessId, ThreadId, DllName);
 		else
-			DebugOutput("Loader: Injecting process %d with %s.\n", ProcessId, DllName);
+			DebugOutput("Loader version \"%s\" (%s-bit): Injecting process %d with %s.\n", g_loader_version, sizeof(void*) == 8 ? "64" : "32", ProcessId, DllName);
 
 		ret = InjectDll(ProcessId, ThreadId, DllName);
 
