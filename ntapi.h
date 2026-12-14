@@ -586,8 +586,8 @@ typedef struct _PEB {
 	void   *FastPebUnlockRoutine;
 	ULONG   EnvironmentUpdateCount;
 	PPVOID  KernelCallbackTable;
-	PVOID   EventLogSection;
-	PVOID   EventLog;
+	ULONG   SystemReserved;
+	ULONG   AtlThunkSListPtr32;
 	void   *FreeList;
 	ULONG   TlsExpansionCounter;
 	PVOID   TlsBitmap;
@@ -600,12 +600,11 @@ typedef struct _PEB {
 	PVOID   UnicodeCaseTableData;
 	ULONG   NumberOfProcessors;
 	ULONG   NtGlobalFlag;
-	BYTE	Spare2[0x4];
 	LARGE_INTEGER CriticalSectionTimeout;
-	ULONG   HeapSegmentReserve;
-	ULONG   HeapSegmentCommit;
-	ULONG   HeapDeCommitTotalFreeThreshold;
-	ULONG   HeapDeCommitFreeBlockThreshold;
+	SIZE_T  HeapSegmentReserve;
+	SIZE_T  HeapSegmentCommit;
+	SIZE_T  HeapDeCommitTotalFreeThreshold;
+	SIZE_T  HeapDeCommitFreeBlockThreshold;
 	ULONG   NumberOfHeaps;
 	ULONG   MaximumNumberOfHeaps;
 	PPVOID *ProcessHeaps;
@@ -620,10 +619,12 @@ typedef struct _PEB {
 	ULONG   ImageSubSystem;
 	ULONG   ImageSubSystemMajorVersion;
 	ULONG   ImageSubSystemMinorVersion;
-	ULONG   GdiHandleBuffer[0x22];
-	PVOID PostProcessInitRoutine;
-	BYTE Reserved4[136];
-	ULONG SessionId;
+	ULONG_PTR ActiveProcessAffinityMask;
+	ULONG   GdiHandleBuffer[0x3C];
+	PVOID   PostProcessInitRoutine;
+	PVOID   TlsExpansionBitmap;
+	ULONG   TlsExpansionBitmapBits[0x20];
+	ULONG   SessionId;
 } PEB, *PPEB;
 #else
 typedef struct _PEB {
@@ -676,12 +677,28 @@ typedef struct _PEB {
 	ULONG   ImageSubSystem;
 	ULONG   ImageSubSystemMajorVersion;
 	ULONG   ImageSubSystemMinorVersion;
+	ULONG_PTR ActiveProcessAffinityMask;
 	ULONG   GdiHandleBuffer[0x22];
 	ULONG   PostProcessInitRoutine;
 	ULONG   TlsExpansionBitmap;
 	BYTE	TlsExpansionBitmapBits[0x80];
 	ULONG   SessionId;
 } PEB, *PPEB;
+#endif
+
+#ifdef _WIN64
+C_ASSERT(FIELD_OFFSET(PEB, NumberOfProcessors) == 0xB8);
+C_ASSERT(FIELD_OFFSET(PEB, NtGlobalFlag) == 0xBC);
+C_ASSERT(FIELD_OFFSET(PEB, CriticalSectionTimeout) == 0xC0);
+C_ASSERT(FIELD_OFFSET(PEB, ProcessHeaps) == 0xF0);
+C_ASSERT(FIELD_OFFSET(PEB, LoaderLock) == 0x110);
+C_ASSERT(FIELD_OFFSET(PEB, OSMajorVersion) == 0x118);
+C_ASSERT(FIELD_OFFSET(PEB, SessionId) == 0x2C0);
+#else
+C_ASSERT(FIELD_OFFSET(PEB, NumberOfProcessors) == 0x64);
+C_ASSERT(FIELD_OFFSET(PEB, NtGlobalFlag) == 0x68);
+C_ASSERT(FIELD_OFFSET(PEB, LoaderLock) == 0xA0);
+C_ASSERT(FIELD_OFFSET(PEB, SessionId) == 0x1D4);
 #endif
 
 typedef struct _TEB
