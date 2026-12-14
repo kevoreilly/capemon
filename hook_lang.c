@@ -205,3 +205,34 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueryInstallUILanguage,
 		LOQ_ntstatus("system", "h", "InstallUILanguageId", InstallUILanguageId);
 	return ret;
 }
+
+HOOKDEF(LANGID, WINAPI, GetUserDefaultUILanguage,
+	void
+) {
+	LANGID ret = Old_GetUserDefaultUILanguage();
+	if (g_config.lang)
+		ret = (LANGID)g_config.lang;
+	LOQ_nonzero("system", "hs", "UserDefaultUILanguage", ret, "LanguageName", GetLanguageName(ret));
+	return ret;
+}
+
+HOOKDEF(LANGID, WINAPI, GetSystemDefaultUILanguage,
+	void
+) {
+	LANGID ret = Old_GetSystemDefaultUILanguage();
+	if (g_config.lang)
+		ret = (LANGID)g_config.lang;
+	LOQ_nonzero("system", "hs", "SystemDefaultUILanguage", ret, "LanguageName", GetLanguageName(ret));
+	return ret;
+}
+
+HOOKDEF(LANGID, WINAPI, GetUserDefaultLangID,
+	void
+) {
+	LANGID ret = Old_GetUserDefaultLangID();
+	if (g_config.lang)
+		ret = (LANGID)g_config.lang;
+	LOQ_nonzero("system", "hs", "UserDefaultLangID", ret, "LanguageName", GetLanguageName(ret));
+	return ret;
+}
+

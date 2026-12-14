@@ -18,7 +18,7 @@ They are typically defined in the analysis configuration file (e.g., `config.ini
 | `loaded-process-identity` | Boolean | (Internal) Flag indicating that the analyzer accepts `LOADED:<pid>,i:<FILETIME>` acknowledgements tagged with the process creation time. |
 | `startup-time` | Integer | System startup time in milliseconds. |
 | `debug` | Integer | Debug level: `1` = Report critical exceptions, `2` = Report all exceptions. |
-| `lang` | Integer | Override the system language code (LCID). |
+| `lang` | Integer | Override the system and UI language code (LCID/LANGID), e.g. `0x0409`. |
 | `terminate-event` | String | Name of the event set by the analyzer to signal termination. |
 | `terminate-processes` | Boolean | If `true`, terminate processes when `terminate-event` is signaled. |
 | `monitor` | PID/String | Inject the monitor into a specific PID or `explorer` (for interactive mode). |

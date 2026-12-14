@@ -4046,6 +4046,18 @@ HOOKDEF(int, WINAPI, GetSystemDefaultLangID,
 	void
 );
 
+HOOKDEF(LANGID, WINAPI, GetUserDefaultUILanguage,
+	void
+);
+
+HOOKDEF(LANGID, WINAPI, GetSystemDefaultUILanguage,
+	void
+);
+
+HOOKDEF(LANGID, WINAPI, GetUserDefaultLangID,
+	void
+);
+
 HOOKDEF (void, WINAPI, OutputDebugStringA,
   LPCSTR lpOutputString
 );
