@@ -132,7 +132,7 @@ void SpoofWmiData(const wchar_t* szClassName, const wchar_t* wszName, VARIANT* p
 				pVal->lVal = SPOOFED_GPU_RAM_WMI;
 			}
 		}
-		else if (!_wcsicmp(wszName, L"MaxRefreshRate")) {
+		else if (!_wcsicmp(wszName, L"MaxRefreshRate") || !_wcsicmp(wszName, L"CurrentRefreshRate")) {
 			if (pVal->lVal < SPOOFED_REFRESH_RATE) {
 				pVal->lVal = SPOOFED_REFRESH_RATE;
 			}
@@ -149,6 +149,10 @@ void SpoofWmiData(const wchar_t* szClassName, const wchar_t* wszName, VARIANT* p
 		if (!_wcsicmp(wszName, L"SMBIOSBIOSVersion")) {
 			pVal->vt = VT_BSTR;
 			pVal->bstrVal = SysAllocString(L"1.23.1");
+		}
+		else if (!_wcsicmp(szClassName, L"Win32_VideoController") && (!_wcsicmp(wszName, L"CurrentRefreshRate") || !_wcsicmp(wszName, L"MaxRefreshRate"))) {
+			pVal->vt = VT_I4;
+			pVal->lVal = SPOOFED_REFRESH_RATE;
 		}
 	}
 }
@@ -225,9 +229,6 @@ HOOKDEF(HRESULT, WINAPI, WMI_Next,
 	if (!pVal)
 		return ret;
 
-	if (pVal->vt == VT_NULL)
-		return ret;
-
 	if (!strName || !*strName)
 		return ret;
 
@@ -243,10 +244,12 @@ HOOKDEF(HRESULT, WINAPI, WMI_Next,
 			wcsncpy_s(szClassName, _countof(szClassName), classVariant.bstrVal, _TRUNCATE);
 		}
 		SpoofWmiData(szClassName, *strName, pVal);
-		LOQ_hresult("system", "unu", "Name", *strName, "Value", pVal, "Class", szClassName);
+		if (pVal->vt != VT_NULL)
+			LOQ_hresult("system", "unu", "Name", *strName, "Value", pVal, "Class", szClassName);
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
-		LOQ_hresult("system", "un", "Name", *strName, "Value", pVal);
+		if (pVal->vt != VT_NULL)
+			LOQ_hresult("system", "un", "Name", *strName, "Value", pVal);
 	}
 
 	VariantClear(&classVariant);
