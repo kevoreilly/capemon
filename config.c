@@ -240,6 +240,10 @@ void parse_config_line(char* line)
 			g_config.lang = strtoul(value, NULL, 0);
 			DebugOutput("Language override code set to 0x%x", g_config.lang);
 		}
+		else if (!strcmp(key, "geoid")) {
+			g_config.geoid = strtol(value, NULL, 0);
+			DebugOutput("Geo location override set to %d", g_config.geoid);
+		}
 		else if (!stricmp(key, "log-exceptions")) {
 			g_config.log_exceptions = atoi(value);
 			if (g_config.log_exceptions)

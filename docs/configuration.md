@@ -21,6 +21,7 @@ They are typically defined in the analysis configuration file (e.g., `config.ini
 | `lang` | Integer | Override the system language code (LCID). |
 | `terminate-event` | String | Name of the event set by the analyzer to signal termination. |
 | `terminate-processes` | Boolean | If `true`, terminate processes when `terminate-event` is signaled. |
+| `geoid` | Integer | Override the user's GeoID (`GetUserGeoID` with `GEOCLASS_NATION`, `GetUserDefaultGeoName`), e.g. `244` for the United States. |
 | `monitor` | PID/String | Inject the monitor into a specific PID or `explorer` (for interactive mode). |
 | `watchdog` | Boolean | Enable watchdog thread to periodically sample execution contexts and stack traces of application threads. |
 | `watchdog-interval` | Integer | Sampling interval in milliseconds for the watchdog thread (default: 5000). |

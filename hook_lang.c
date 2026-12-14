@@ -142,6 +142,54 @@ const char* GetLanguageName(LANGID langID) {
     }
 }
 
+// kernel32 and kernelbase each have their own implementation of the geo APIs
+// (kernel32 does not forward to kernelbase), so both are hooked
+static GEOID GeoIDOverride(GEOCLASS GeoClass, GEOID GeoID)
+{
+	if (g_config.geoid && GeoClass == GEOCLASS_NATION)
+		return (GEOID)g_config.geoid;
+	return GeoID;
+}
+
+static int GeoNameOverride(LPWSTR geoName, int geoNameCount)
+{
+	return GetGeoInfoW((GEOID)g_config.geoid, GEO_ISO2, geoName, geoNameCount, 0);
+}
+
+HOOKDEF(GEOID, WINAPI, GetUserGeoID,
+	__in GEOCLASS GeoClass
+) {
+	GEOID ret = GeoIDOverride(GeoClass, Old_GetUserGeoID(GeoClass));
+	LOQ_nonzero("system", "ii", "GeoClass", GeoClass, "GeoID", ret);
+	return ret;
+}
+
+HOOKDEF(GEOID, WINAPI, KernelBase_GetUserGeoID,
+	__in GEOCLASS GeoClass
+) {
+	GEOID ret = GeoIDOverride(GeoClass, Old_KernelBase_GetUserGeoID(GeoClass));
+	LOQ_nonzero("system", "ii", "GeoClass", GeoClass, "GeoID", ret);
+	return ret;
+}
+
+HOOKDEF(int, WINAPI, GetUserDefaultGeoName,
+	__out_ecount_opt(geoNameCount) LPWSTR geoName,
+	__in int geoNameCount
+) {
+	int ret = g_config.geoid ? GeoNameOverride(geoName, geoNameCount) : Old_GetUserDefaultGeoName(geoName, geoNameCount);
+	LOQ_nonzero("system", "u", "GeoName", (ret && geoNameCount) ? geoName : NULL);
+	return ret;
+}
+
+HOOKDEF(int, WINAPI, KernelBase_GetUserDefaultGeoName,
+	__out_ecount_opt(geoNameCount) LPWSTR geoName,
+	__in int geoNameCount
+) {
+	int ret = g_config.geoid ? GeoNameOverride(geoName, geoNameCount) : Old_KernelBase_GetUserDefaultGeoName(geoName, geoNameCount);
+	LOQ_nonzero("system", "u", "GeoName", (ret && geoNameCount) ? geoName : NULL);
+	return ret;
+}
+
 HOOKDEF(int, WINAPI, GetUserDefaultLCID,
 	void
 ) {
