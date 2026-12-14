@@ -1486,6 +1486,8 @@ hook_t office_hooks[] = {
 	HOOK(ntdll, RtlDecompressBuffer),
 	HOOK(ntdll, RtlCompressBuffer),
 	HOOK(kernel32, GetSystemInfo),
+	HOOK(kernel32, GetNativeSystemInfo),
+	HOOK(kernel32, GetActiveProcessorCount),
 	HOOK(ntdll, NtQuerySystemInformation),
 	HOOK(setupapi, SetupDiGetClassDevsA),
 	HOOK(setupapi, SetupDiGetClassDevsW),

@@ -893,8 +893,9 @@ normal_call:
 
 		if (!g_config.no_stealth && SystemInformationClass == SystemBasicInformation && SystemInformationLength >= sizeof(SYSTEM_BASIC_INFORMATION) && NT_SUCCESS(ret)) {
 			PSYSTEM_BASIC_INFORMATION p = (PSYSTEM_BASIC_INFORMATION)SystemInformation;
-			if ((unsigned int)p->NumberOfProcessors < g_config.spoofed_cpu_count)
-				p->NumberOfProcessors = (CCHAR)g_config.spoofed_cpu_count;
+			unsigned int target_cpus = g_config.spoofed_cpu_count > 127 ? 127 : g_config.spoofed_cpu_count;
+			if ((unsigned char)p->NumberOfProcessors < target_cpus)
+				p->NumberOfProcessors = (CCHAR)target_cpus;
 		}
 
 		/* This is nearly arbitrary and simply designed to test whether the Upatre author(s) or others

@@ -232,6 +232,12 @@ HOOKDEF(HRESULT, WINAPI, WMI_Next,
 	if (!strName || !*strName)
 		return ret;
 
+	if (pVal->vt == VT_NULL &&
+		_wcsicmp(*strName, L"SMBIOSBIOSVersion") &&
+		_wcsicmp(*strName, L"CurrentRefreshRate") &&
+		_wcsicmp(*strName, L"MaxRefreshRate"))
+		return ret;
+
 	// If all is well at this point, we should do the spoofs
 	get_lasterrors(&lasterror);
 	VariantInit(&classVariant);
