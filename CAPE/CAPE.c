@@ -2777,7 +2777,7 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 #ifdef DEBUG_COMMENTS
 		DebugOutput("VerifyCodeSection: Error allocating memory");
 #endif
-		return RetVal;
+		goto end;
 	}
 
 	SetFilePointer(hFile, FirstSectionHeader.PointerToRawData, 0, FILE_BEGIN);
@@ -2788,7 +2788,7 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 #ifdef DEBUG_COMMENTS
 		ErrorOutput("VerifyCodeSection: Error reading code section of %ws", Path);
 #endif
-		return RetVal;
+		goto end;
 	}
 
 	Relocations = (PIMAGE_BASE_RELOCATION)((PBYTE)ImageBase + NtHeaders.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress);
@@ -2810,21 +2810,20 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 #endif
 			for (ULONG i = 0; i < NumOfRelocs; i++)
 			{
-				if (Reloc[i] > 0)
-				{
-					PUCHAR *RVA = (PUCHAR*)((PBYTE)(DWORD_PTR)Relocations->VirtualAddress + (Reloc[i] & 0x0FFF));
-					DWORD_PTR Offset = (DWORD_PTR)((PBYTE)RVA - pFirstSectionHeader->VirtualAddress);
-					if (Offset < FirstSectionHeader.SizeOfRawData)
+				USHORT Type = Reloc[i] >> 12;
+				DWORD_PTR RVA = (DWORD_PTR)Relocations->VirtualAddress + (Reloc[i] & 0x0FFF);
+				DWORD_PTR Offset = RVA - pFirstSectionHeader->VirtualAddress;
 #ifndef _WIN64
-						(PUCHAR)*((PULONG)((PBYTE)CodeSectionBuffer + Offset)) += (ULONG)((ULONGLONG)Delta);
+				if (Type == IMAGE_REL_BASED_HIGHLOW && Offset < FirstSectionHeader.SizeOfRawData && FirstSectionHeader.SizeOfRawData - Offset >= sizeof(ULONG))
+					*(PULONG)(CodeSectionBuffer + Offset) += (ULONG)Delta;
 #else
-						(PULONGLONG)*((PULONGLONG)(CodeSectionBuffer + Offset)) += (ULONGLONG)Delta;
+				if (Type == IMAGE_REL_BASED_DIR64 && Offset < FirstSectionHeader.SizeOfRawData && FirstSectionHeader.SizeOfRawData - Offset >= sizeof(ULONGLONG))
+					*(PULONGLONG)(CodeSectionBuffer + Offset) += (ULONGLONG)Delta;
 #endif
-				}
 			}
 
-			Relocations = (PIMAGE_BASE_RELOCATION)((PUCHAR)Relocations + Relocations->SizeOfBlock);
 			Size += Relocations->SizeOfBlock;
+			Relocations = (PIMAGE_BASE_RELOCATION)((PUCHAR)Relocations + Relocations->SizeOfBlock);
 		}
 	}
 	__except(EXCEPTION_EXECUTE_HANDLER)
@@ -2846,13 +2845,13 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 			pFirstThunk = pImageImport->FirstThunk;
 			while (pImageImport && pImageImport->FirstThunk)
 			{
-				PDWORD Thunks = (PDWORD)((PBYTE)ImageBase + pImageImport->FirstThunk);
+				PULONG_PTR Thunks = (PULONG_PTR)((PBYTE)ImageBase + pImageImport->FirstThunk);
 				while (Thunks && *Thunks)
 				{
-					ThunksSize += sizeof(DWORD);
+					ThunksSize += sizeof(ULONG_PTR);
 					++Thunks;
 				};
-				ThunksSize += sizeof(DWORD);
+				ThunksSize += sizeof(ULONG_PTR);
 				++pImageImport;
 			};
 		}
@@ -2868,7 +2867,9 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 #ifdef DEBUG_COMMENTS
 		DebugOutput("VerifyCodeSection: Restoring original thunks - size 0x%x", ThunksSize);
 #endif
-		memcpy(CodeSectionBuffer + pFirstThunk - pFirstSectionHeader->VirtualAddress, (PVOID)((PBYTE)ImageBase + pFirstThunk), ThunksSize);
+		SIZE_T ThunkOffset = pFirstThunk - pFirstSectionHeader->VirtualAddress;
+		if (ThunkOffset < FirstSectionHeader.SizeOfRawData)
+			memcpy(CodeSectionBuffer + ThunkOffset, (PVOID)((PBYTE)ImageBase + pFirstThunk), min(ThunksSize, FirstSectionHeader.SizeOfRawData - ThunkOffset));
 	}
 
 	SIZE_T Matching = pRtlCompareMemory((PVOID)CodeSectionBuffer, pFirstSection, SizeOfSection);
