@@ -498,6 +498,9 @@ hook_t full_hooks[] = {
 	HOOK(ntdll, NtQueryInstallUILanguage),
 	HOOK(kernel32, GetSystemDefaultLangID),
 	HOOK(kernel32, GetUserDefaultLCID),
+	HOOK(kernelbase, GetUserDefaultUILanguage),
+	HOOK(kernelbase, GetSystemDefaultUILanguage),
+	HOOK(kernelbase, GetUserDefaultLangID),
 
 	// PE resource related functions
 	HOOK(kernel32, FindResourceExA),
