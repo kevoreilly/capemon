@@ -1879,6 +1879,14 @@ HOOKDEF(void, WINAPI, GetSystemInfo,
 	__out LPSYSTEM_INFO lpSystemInfo
 );
 
+HOOKDEF(void, WINAPI, GetNativeSystemInfo,
+	__out LPSYSTEM_INFO lpSystemInfo
+);
+
+HOOKDEF(DWORD, WINAPI, GetActiveProcessorCount,
+	__in WORD GroupNumber
+);
+
 HOOKDEF(NTSTATUS, WINAPI, RtlDecompressBuffer,
 	__in USHORT CompressionFormat,
 	__out PUCHAR UncompressedBuffer,
