@@ -2845,13 +2845,13 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 			pFirstThunk = pImageImport->FirstThunk;
 			while (pImageImport && pImageImport->FirstThunk)
 			{
-				PDWORD Thunks = (PDWORD)((PBYTE)ImageBase + pImageImport->FirstThunk);
+				PULONG_PTR Thunks = (PULONG_PTR)((PBYTE)ImageBase + pImageImport->FirstThunk);
 				while (Thunks && *Thunks)
 				{
-					ThunksSize += sizeof(DWORD);
+					ThunksSize += sizeof(ULONG_PTR);
 					++Thunks;
 				};
-				ThunksSize += sizeof(DWORD);
+				ThunksSize += sizeof(ULONG_PTR);
 				++pImageImport;
 			};
 		}
@@ -2867,7 +2867,9 @@ int VerifyCodeSection(PVOID ImageBase, LPCWSTR Path)
 #ifdef DEBUG_COMMENTS
 		DebugOutput("VerifyCodeSection: Restoring original thunks - size 0x%x", ThunksSize);
 #endif
-		memcpy(CodeSectionBuffer + pFirstThunk - pFirstSectionHeader->VirtualAddress, (PVOID)((PBYTE)ImageBase + pFirstThunk), ThunksSize);
+		SIZE_T ThunkOffset = pFirstThunk - pFirstSectionHeader->VirtualAddress;
+		if (ThunkOffset < FirstSectionHeader.SizeOfRawData)
+			memcpy(CodeSectionBuffer + ThunkOffset, (PVOID)((PBYTE)ImageBase + pFirstThunk), min(ThunksSize, FirstSectionHeader.SizeOfRawData - ThunkOffset));
 	}
 
 	SIZE_T Matching = pRtlCompareMemory((PVOID)CodeSectionBuffer, pFirstSection, SizeOfSection);
