@@ -51,6 +51,8 @@ extern BOOLEAN g_dll_main_complete;
 #define STUB_SCANMAX 96
 #define MAX_SSN_ENTRIES 0x2000
 #define MAX_SYSCALL_EXPORTS 2048
+#define MIN_USER_ADDRESS 0x10000 // Windows 64 KiB NULL-guard region floor
+#define SYSCALL_INSN_LEN 2       // Length of 'syscall' (0F 05) / 'int 2Eh' (CD 2E) before CIP
 
 #define INSTR_READABLE_FLAGS (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
 #define INSTR_EXEC_READABLE_FLAGS (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
@@ -969,13 +971,15 @@ static BOOL IsIndirectCallPreceding(PBYTE pRet, ULONG_PTR RetStart)
 
 static BOOL IsTprtdllModule(PUNICODE_STRING ModuleName)
 {
+	static const WCHAR tprtdll_name[] = L"tprtdll.dll";
+	const SIZE_T tprtdll_chars = ARRAYSIZE(tprtdll_name) - 1;
 	SIZE_T chars;
 
 	if (!ModuleName || !ModuleName->Buffer || !ModuleName->Length)
 		return FALSE;
 
 	chars = ModuleName->Length / sizeof(WCHAR);
-	return (chars == 11 && !_wcsnicmp(ModuleName->Buffer, L"tprtdll.dll", 11));
+	return (chars == tprtdll_chars && !_wcsnicmp(ModuleName->Buffer, tprtdll_name, tprtdll_chars));
 }
 
 static BOOL TryReadSyscallReturnAddress(
@@ -992,13 +996,13 @@ static BOOL TryReadSyscallReturnAddress(
 	if (OutReturnAddress)
 		*OutReturnAddress = NULL;
 
-	if (!CIP || (ULONG_PTR)CIP < 0x10002 || !pTEB || Rsp < 0x10000)
+	if (!CIP || (ULONG_PTR)CIP < (MIN_USER_ADDRESS + SYSCALL_INSN_LEN) || !pTEB || Rsp < MIN_USER_ADDRESS)
 		return FALSE;
 
 	if (!PreValidatedCip)
 	{
 		ULONG_PTR cip_start = 0, cip_end = 0;
-		if (!QueryMemoryRange((PVOID)((ULONG_PTR)CIP - 2), &cip_start, &cip_end, NULL, NULL, TRUE) ||
+		if (!QueryMemoryRange((PVOID)((ULONG_PTR)CIP - SYSCALL_INSN_LEN), &cip_start, &cip_end, NULL, NULL, TRUE) ||
 		    (ULONG_PTR)CIP >= cip_end)
 			return FALSE;
 	}
@@ -1015,7 +1019,7 @@ static BOOL TryReadSyscallReturnAddress(
 		// Validate RSP against NT_TIB stack bounds in 0 syscalls; fall back to VirtualQuery if stack is pivoted.
 		stack_base = *(ULONG_PTR *)(pTEB + 0x08);
 		stack_limit = *(ULONG_PTR *)(pTEB + 0x10);
-		if (stack_limit >= 0x10000 && stack_base > stack_limit &&
+		if (stack_limit >= MIN_USER_ADDRESS && stack_base > stack_limit &&
 		    (stack_base - stack_limit) >= sizeof(PVOID) &&
 		    Rsp >= stack_limit && Rsp <= (stack_base - sizeof(PVOID)))
 		{
@@ -1035,7 +1039,7 @@ static BOOL TryReadSyscallReturnAddress(
 		return FALSE;
 	}
 
-	if (!ReturnAddress || (ULONG_PTR)ReturnAddress < 0x10000)
+	if (!ReturnAddress || (ULONG_PTR)ReturnAddress < MIN_USER_ADDRESS)
 		return FALSE;
 
 	if (OutReturnAddress)
@@ -1239,7 +1243,7 @@ static BOOL IsIndirectSyscall(
 	if (OutAllocBase)
 		*OutAllocBase = NULL;
 
-	if (!g_Initialized || !CIP || !pTEB || Rsp < 0x10000)
+	if (!g_Initialized || !CIP || !pTEB || Rsp < MIN_USER_ADDRESS)
 		return FALSE;
 
 	// 1. CIP must be inside a filtered system DLL at a 'syscall; ret' (0F 05 C3) or 'int 2Eh; ret' (CD 2E C3) gadget.
@@ -1248,7 +1252,7 @@ static BOOL IsIndirectSyscall(
 	{
 		ULONG_PTR base = g_DllsToFilter[idx].Base;
 		DWORD size = g_DllsToFilter[idx].Size;
-		if (base && size > 3 && cip_addr >= (base + 2) && cip_addr < (base + size))
+		if (base && size > (SYSCALL_INSN_LEN + 1) && cip_addr >= (base + SYSCALL_INSN_LEN) && cip_addr < (base + size))
 		{
 			in_filtered_stub = TRUE;
 			break;

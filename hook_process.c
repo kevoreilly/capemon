@@ -55,14 +55,18 @@ static BOOL ntdll_protect_logged;
 
 static BOOL is_ntdll_or_tprtdll(const UNICODE_STRING *module_name)
 {
+	static const wchar_t ntdll_name[] = L"ntdll.dll";
+	static const wchar_t tprtdll_name[] = L"tprtdll.dll";
+	const size_t ntdll_chars = ARRAYSIZE(ntdll_name) - 1;
+	const size_t tprtdll_chars = ARRAYSIZE(tprtdll_name) - 1;
 	size_t chars;
 
 	if (!module_name || !module_name->Buffer || !module_name->Length)
 		return FALSE;
 
 	chars = module_name->Length / sizeof(wchar_t);
-	return (chars == 9 && !_wcsnicmp(module_name->Buffer, L"ntdll.dll", 9)) ||
-		(chars == 11 && !_wcsnicmp(module_name->Buffer, L"tprtdll.dll", 11));
+	return (chars == ntdll_chars && !_wcsnicmp(module_name->Buffer, ntdll_name, ntdll_chars)) ||
+		(chars == tprtdll_chars && !_wcsnicmp(module_name->Buffer, tprtdll_name, tprtdll_chars));
 }
 
 HOOKDEF(HANDLE, WINAPI, CreateToolhelp32Snapshot,
