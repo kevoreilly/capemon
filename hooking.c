@@ -454,7 +454,7 @@ int WINAPI enter_hook(hook_t *h, ULONG_PTR sp, ULONG_PTR ebp_or_rip)
 
 	hookinfo = hook_info();
 
-	if (g_config.debugger && hookinfo->disable_count > 0 && h->new_func == &New_RtlDispatchException)
+	if ((g_config.debugger || g_config.cpu_emulate_mask || g_config.nop_rdtscp) && hookinfo->disable_count > 0 && h->new_func == &New_RtlDispatchException)
 		return 1;
 
 	if ((hookinfo->disable_count < 1) && (h->allow_hook_recursion || force_hook_thread_func(h->funcname) || (!__called_by_hook(sp, ebp_or_rip) /*&& !is_ignored_thread(GetCurrentThreadId())*/))) {
