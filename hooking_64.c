@@ -1061,7 +1061,10 @@ static int hook_api_internal(hook_t *h, int type, HMODULE target)
 			return 0;
 		}
 
-		if (!target && !wcscmp(h->library, L"kernel32") && GetProcAddress(GetModuleHandle("KernelBase"), h->funcname))
+		// kernel32 has its own copy of the geo APIs rather than a stub into kernelbase,
+		// so these are hooked in both modules (kernelbase via its own hook entries)
+		if (!target && !wcscmp(h->library, L"kernel32") && strcmp(h->funcname, "GetUserGeoID") && strcmp(h->funcname, "GetUserDefaultGeoName")
+			&& GetProcAddress(GetModuleHandle("KernelBase"), h->funcname))
 			hmod = GetModuleHandle("KernelBase");
 
 		if (!strcmp(h->funcname, "RtlDispatchException")) {

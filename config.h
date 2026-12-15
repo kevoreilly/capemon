@@ -149,6 +149,9 @@ struct _g_config {
 	// Language override
 	int lang;
 
+	// User geographical location override (GEOCLASS_NATION GeoID)
+	int geoid;
+
 	// Spoofed CPU core count
 	unsigned int spoofed_cpu_count;
 

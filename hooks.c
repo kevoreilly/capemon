@@ -493,6 +493,12 @@ hook_t full_hooks[] = {
 	HOOK(User32, OpenClipboard),
 	HOOK(User32, SetClipboardData),
 
+	// Geo location related hooks
+	HOOK(kernel32, GetUserGeoID),
+	HOOK_WITHNAME(kernelbase, KernelBase_GetUserGeoID, "GetUserGeoID"),
+	HOOK(kernel32, GetUserDefaultGeoName),
+	HOOK_WITHNAME(kernelbase, KernelBase_GetUserDefaultGeoName, "GetUserDefaultGeoName"),
+
 	// Language related hooks
 	HOOK(ntdll, NtQueryDefaultUILanguage),
 	HOOK(ntdll, NtQueryInstallUILanguage),

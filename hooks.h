@@ -4046,6 +4046,24 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueryInstallUILanguage,
 	__out	LANGID *InstallUILanguageId
 );
 
+HOOKDEF(GEOID, WINAPI, GetUserGeoID,
+	__in GEOCLASS GeoClass
+);
+
+HOOKDEF(GEOID, WINAPI, KernelBase_GetUserGeoID,
+	__in GEOCLASS GeoClass
+);
+
+HOOKDEF(int, WINAPI, GetUserDefaultGeoName,
+	__out_ecount_opt(geoNameCount) LPWSTR geoName,
+	__in int geoNameCount
+);
+
+HOOKDEF(int, WINAPI, KernelBase_GetUserDefaultGeoName,
+	__out_ecount_opt(geoNameCount) LPWSTR geoName,
+	__in int geoNameCount
+);
+
 HOOKDEF(int, WINAPI, GetUserDefaultLCID,
 	void
 );
