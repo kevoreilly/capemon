@@ -117,7 +117,7 @@ static void caller_dispatch(hook_info_t *hookinfo, ULONG_PTR addr)
 		return;
 	PTRACKEDREGION TrackedRegion = NULL;
 	TrackedRegion = GetTrackedRegion((PVOID)AllocationBase);
-	if (TrackedRegion && (TrackedRegion->Caller || (TrackedRegion->PagesDumped && TrackedRegion->DumpCount >= REGION_DUMP_LIMIT)))
+	if (TrackedRegion && (TrackedRegion->Caller || (TrackedRegion->PagesDumped && (!g_config.exec_trap || TrackedRegion->DumpCount >= REGION_DUMP_LIMIT))))
 		return;
 	if (!TrackedRegion) {
 		TrackedRegion = AddTrackedRegion((PVOID)AllocationBase, 0);

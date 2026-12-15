@@ -45,6 +45,7 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 
 #include "CAPE.h"
 #include "Debugger.h"
+#include "ExecTrap.h"
 #include "Unpacker.h"
 #include "YaraHarness.h"
 #include "..\alloc.h"
@@ -159,7 +160,6 @@ extern SIZE_T GetPESize(PVOID Buffer);
 extern PVOID GetReturnAddress(hook_info_t *hookinfo);
 extern PVOID CallingModule;
 extern void UnpackerInit();
-extern void ExecTrapInit(void);
 extern BOOL SetInitialBreakpoints(PVOID ImageBase);
 extern BOOL BreakpointsSet, TraceRunning;
 extern lookup_t g_dotnet_jit;
@@ -557,7 +557,7 @@ BOOL IsRegionReadable(PMEMORY_BASIC_INFORMATION pMemInfo)
     if (pMemInfo->Protect & (PAGE_GUARD | PAGE_NOACCESS))
         return FALSE;
 
-    DWORD ReadableMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    DWORD ReadableMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
     return (pMemInfo->Protect & ReadableMask) != 0;
 }

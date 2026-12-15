@@ -3,7 +3,7 @@
 #include <windows.h>
 #include "CAPE.h"
 #include "Debugger.h"
-#include "..\config.h"
+#include "ExecTrap.h"
 #include "..\config.h"
 #include "..\hooking.h"
 
@@ -12,6 +12,7 @@ extern void hook_enable();
 extern PIMAGE_NT_HEADERS GetNtHeaders(PVOID BaseAddress);
 extern int operate_on_backtrace(ULONG_PTR _esp, ULONG_PTR _ebp, void *extra, int(*func)(void *, ULONG_PTR));
 extern BOOL is_in_dll_range(ULONG_PTR addr);
+extern BOOL loader_lock_held(void);
 
 extern PVOID ImageBase;
 extern BOOLEAN g_dll_main_complete;
@@ -41,25 +42,10 @@ extern BOOL inside_hook(LPVOID Address);
 #ifndef EXCEPTION_EXECUTE_FAULT
 #define EXCEPTION_EXECUTE_FAULT 8
 #endif
-#define EXECTRAP_PROCESS_CFG_POLICY	7	// PROCESS_MITIGATION_POLICY ProcessControlFlowGuardPolicy
-#define EXECTRAP_CFG_ENABLED		1	// PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY.EnableControlFlowGuard
+#define EXECTRAP_PROCESS_CFG_POLICY		7	// PROCESS_MITIGATION_POLICY ProcessControlFlowGuardPolicy
+#define EXECTRAP_CFG_ENABLED			1	// PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY.EnableControlFlowGuard
 #define EXECTRAP_PROCESS_EXECUTE_FLAGS	0x22	// PROCESSINFOCLASS ProcessExecuteFlags
-
-// ProcessExecuteFlags bits. The names are the kernel's and read backwards:
-// MEM_EXECUTE_OPTION_DISABLE disables execution of non-executable pages (DEP on),
-// MEM_EXECUTE_OPTION_ENABLE enables it (DEP off).
-#ifndef MEM_EXECUTE_OPTION_DISABLE
-#define MEM_EXECUTE_OPTION_DISABLE					0x1
-#endif
-#ifndef MEM_EXECUTE_OPTION_ENABLE
-#define MEM_EXECUTE_OPTION_ENABLE					0x2
-#endif
-#ifndef MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION
-#define MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION	0x4
-#endif
-#ifndef MEM_EXECUTE_OPTION_PERMANENT
-#define MEM_EXECUTE_OPTION_PERMANENT				0x8
-#endif
+#define EXECTRAP_VALID_EXECUTE_FLAGS	(MEM_EXECUTE_OPTION_DISABLE | MEM_EXECUTE_OPTION_ENABLE | MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION | MEM_EXECUTE_OPTION_PERMANENT)
 
 #define EXECTRAP_STATUS_ACCESS_DENIED		((NTSTATUS)0xC0000022L)
 #define EXECTRAP_STATUS_INVALID_PARAMETER	((NTSTATUS)0xC000000DL)
@@ -72,20 +58,24 @@ typedef struct _EXECTRAP
 	PVOID				AllocationBase;
 	ULONG				Requested;	// what the sample asked for (and believes it has)
 	ULONG				Applied;	// what was actually applied
-	DWORD				ArmHash;	// content hash when armed by a protection change, 0 if not taken
 } EXECTRAP, *PEXECTRAP;
 
 typedef struct _EXECTRAP_RECENT_RANGE
 {
 	PVOID				Base;
 	SIZE_T				Size;
+	PVOID				AllocationBase;
 } EXECTRAP_RECENT_RANGE;
 
-typedef struct _EXECTRAP_LAST_DUMP
+typedef struct _EXECTRAP_ALLOC
 {
-	PVOID				RangeBase;
-	DWORD				Hash;
-} EXECTRAP_LAST_DUMP;
+	struct _EXECTRAP_ALLOC	*Next;
+	PVOID					AllocationBase;
+	unsigned int			Count;
+	PVOID					LastDumpBase;
+	SIZE_T					LastDumpSize;
+	DWORD					LastDumpHash;
+} EXECTRAP_ALLOC, *PEXECTRAP_ALLOC;
 
 typedef int (WINAPI *_GetSystemDEPPolicy)(void);	// returns DEP_SYSTEM_POLICY_TYPE
 typedef BOOL (WINAPI *_GetProcessMitigationPolicy)(HANDLE hProcess, int MitigationPolicy, PVOID lpBuffer, SIZE_T dwLength);
@@ -93,23 +83,28 @@ typedef NTSTATUS (WINAPI *_ExecTrapNtQueryInformationProcess)(HANDLE ProcessHand
 typedef NTSTATUS (WINAPI *_ExecTrapNtSetInformationProcess)(HANDLE ProcessHandle, ULONG ProcessInformationClass, PVOID ProcessInformation, ULONG ProcessInformationLength);
 
 static PEXECTRAP ExecTrapList;
+static PEXECTRAP ExecTrapSpare;
+static volatile LONG ExecTrapListCount;
+static volatile LONG ExecTrapHasSpare;
+static PEXECTRAP_ALLOC ExecTrapAllocList;
 static volatile LONG ExecTrapSpinLock;
 static EXECTRAP_RECENT_RANGE ExecTrapRecent[EXECTRAP_RECENT];
 static unsigned int ExecTrapRecentIndex;
-lookup_t g_exectrap_counts;		// allocation base -> number of traps taken
-lookup_t g_exectrap_dumps;		// allocation base -> EXECTRAP_LAST_DUMP
 
 // Set once by ExecTrapInit()
 static BOOL ExecTrapInitialised;
-// The canary showed that executing a non-executable page faults here
+// The canary showed that executing a non-executable page faults and passes through RtlDispatchException hook
 static BOOL ExecTrapLive;
-static PVOID ExecTrapCanaryPage;
+static PVOID volatile ExecTrapCanaryPage;
+static volatile LONG ExecTrapCanarySeen;
 // Control Flow Guard is fixed when the process starts, so its state is read once.
 // TRUE when CFG is enforced, or when its state could not be determined.
 static BOOL ExecTrapCfgBlocksTraps;
+#ifndef _WIN64
 static _ExecTrapNtQueryInformationProcess pExecTrapQueryProcess;
 static _ExecTrapNtSetInformationProcess pExecTrapSetProcess;
 static DWORD ExecTrapQueryLookupError;
+#endif
 
 // 32-bit only. Real DEP is kept on so execute traps can fire, while the sample
 // sees and changes a virtual DEP state through NtSetInformationProcess and
@@ -148,6 +143,8 @@ static const wchar_t *ExecTrapJitModules[] =
 	L"mscorwks.dll",		// .NET Framework 2.0-3.5 runtime
 	L"mscorjit.dll",		// .NET Framework 2.0-3.5 JIT compiler
 	L"coreclr.dll",			// .NET Core / .NET 5+ runtime
+	L"vbe7.dll",			// Microsoft Office VBA7 JIT
+	L"vbe6.dll",			// Microsoft Office VBA6 JIT
 	L"jscript9.dll",		// Internet Explorer 9+ JavaScript (Chakra)
 	L"jscript9legacy.dll",	// Windows 11 IE mode JavaScript
 	L"chakra.dll",			// legacy Edge JavaScript
@@ -229,6 +226,174 @@ static BOOL ExecTrapFlagsDepOn(ULONG Flags)
 	return (Flags & MEM_EXECUTE_OPTION_DISABLE) && !(Flags & MEM_EXECUTE_OPTION_ENABLE);
 }
 
+static PEXECTRAP_ALLOC ExecTrapFindAllocLocked(PVOID AllocationBase)
+{
+	PEXECTRAP_ALLOC Alloc;
+	for (Alloc = ExecTrapAllocList; Alloc; Alloc = Alloc->Next)
+		if (Alloc->AllocationBase == AllocationBase)
+			return Alloc;
+	return NULL;
+}
+
+static unsigned int ExecTrapGetAllocCount(PVOID AllocationBase)
+{
+	PEXECTRAP_ALLOC Alloc;
+	unsigned int Count = 0;
+
+	if (!AllocationBase)
+		return 0;
+
+	ExecTrapAcquire();
+	Alloc = ExecTrapFindAllocLocked(AllocationBase);
+	if (Alloc)
+		Count = Alloc->Count;
+	ExecTrapRelease();
+
+	return Count;
+}
+
+static unsigned int ExecTrapCountTrap(PVOID AllocationBase)
+{
+	PEXECTRAP_ALLOC Alloc, NewAlloc = NULL;
+	unsigned int Count;
+
+	if (!AllocationBase)
+		return 0;
+
+	ExecTrapAcquire();
+	Alloc = ExecTrapFindAllocLocked(AllocationBase);
+	if (Alloc)
+	{
+		Count = ++Alloc->Count;
+		ExecTrapRelease();
+		return Count;
+	}
+	ExecTrapRelease();
+
+	NewAlloc = (PEXECTRAP_ALLOC)calloc(1, sizeof(EXECTRAP_ALLOC));
+	if (!NewAlloc)
+	{
+		DebugOutput("ExecTrap: Out of memory counting traps for allocation 0x%p, the per-allocation limit will not apply to it.\n", AllocationBase);
+		return 0;
+	}
+	NewAlloc->AllocationBase = AllocationBase;
+
+	ExecTrapAcquire();
+	Alloc = ExecTrapFindAllocLocked(AllocationBase);
+	if (Alloc)
+	{
+		Count = ++Alloc->Count;
+		ExecTrapRelease();
+		free(NewAlloc);
+		return Count;
+	}
+	NewAlloc->Count = 1;
+	NewAlloc->Next = ExecTrapAllocList;
+	ExecTrapAllocList = NewAlloc;
+	ExecTrapRelease();
+
+	return 1;
+}
+
+static BOOL ExecTrapMatchesLastDump(PVOID AllocationBase, PVOID RangeBase, SIZE_T RangeSize, DWORD Hash)
+{
+	PEXECTRAP_ALLOC Alloc;
+	BOOL Matches = FALSE;
+
+	if (!AllocationBase || !Hash)
+		return FALSE;
+
+	ExecTrapAcquire();
+	Alloc = ExecTrapFindAllocLocked(AllocationBase);
+	if (Alloc && Alloc->LastDumpBase == RangeBase && Alloc->LastDumpSize == RangeSize && Alloc->LastDumpHash == Hash)
+		Matches = TRUE;
+	ExecTrapRelease();
+
+	return Matches;
+}
+
+static void ExecTrapSetLastDump(PVOID AllocationBase, PVOID RangeBase, SIZE_T RangeSize, DWORD Hash)
+{
+	PEXECTRAP_ALLOC Alloc, NewAlloc = NULL;
+
+	if (!AllocationBase || !Hash)
+		return;
+
+	ExecTrapAcquire();
+	Alloc = ExecTrapFindAllocLocked(AllocationBase);
+	if (Alloc)
+	{
+		Alloc->LastDumpBase = RangeBase;
+		Alloc->LastDumpSize = RangeSize;
+		Alloc->LastDumpHash = Hash;
+		ExecTrapRelease();
+		return;
+	}
+	ExecTrapRelease();
+
+	NewAlloc = (PEXECTRAP_ALLOC)calloc(1, sizeof(EXECTRAP_ALLOC));
+	if (!NewAlloc)
+	{
+		DebugOutput("ExecTrap: Out of memory recording the dump of region 0x%p, a repeat with the same content will be dumped again.\n", AllocationBase);
+		return;
+	}
+	NewAlloc->AllocationBase = AllocationBase;
+	NewAlloc->LastDumpBase = RangeBase;
+	NewAlloc->LastDumpSize = RangeSize;
+	NewAlloc->LastDumpHash = Hash;
+
+	ExecTrapAcquire();
+	Alloc = ExecTrapFindAllocLocked(AllocationBase);
+	if (Alloc)
+	{
+		Alloc->LastDumpBase = RangeBase;
+		Alloc->LastDumpSize = RangeSize;
+		Alloc->LastDumpHash = Hash;
+		ExecTrapRelease();
+		free(NewAlloc);
+		return;
+	}
+	NewAlloc->Next = ExecTrapAllocList;
+	ExecTrapAllocList = NewAlloc;
+	ExecTrapRelease();
+}
+
+static void ExecTrapClearRecentRangeLocked(PVOID Base, SIZE_T Size)
+{
+	ULONG_PTR Start = (ULONG_PTR)Base, End = (ULONG_PTR)Base + Size;
+	ULONG_PTR RecentStart, RecentEnd;
+	unsigned int i;
+
+	for (i = 0; i < EXECTRAP_RECENT; i++)
+	{
+		if (!ExecTrapRecent[i].Base)
+			continue;
+		RecentStart = (ULONG_PTR)ExecTrapRecent[i].Base;
+		RecentEnd = RecentStart + ExecTrapRecent[i].Size;
+		if (End > RecentStart && Start < RecentEnd)
+		{
+			ExecTrapRecent[i].Base = NULL;
+			ExecTrapRecent[i].Size = 0;
+			ExecTrapRecent[i].AllocationBase = NULL;
+		}
+	}
+}
+
+static void ExecTrapClearRecentAllocationLocked(PVOID AllocationBase)
+{
+	unsigned int i;
+
+	for (i = 0; i < EXECTRAP_RECENT; i++)
+	{
+		if (ExecTrapRecent[i].AllocationBase == AllocationBase)
+		{
+			ExecTrapRecent[i].Base = NULL;
+			ExecTrapRecent[i].Size = 0;
+			ExecTrapRecent[i].AllocationBase = NULL;
+		}
+	}
+}
+
 #ifndef _WIN64
 typedef enum _EXECTRAP_FLAGS_READ
 {
@@ -258,6 +423,7 @@ static EXECTRAP_FLAGS_READ ExecTrapReadExecuteFlags(PULONG Flags, NTSTATUS *Stat
 	return EXECTRAP_FLAGS_READ_OK;
 }
 
+#ifdef DEBUG_COMMENTS
 static const char *ExecTrapSystemDepPolicyName(int Policy)
 {
 	// DEP_SYSTEM_POLICY_TYPE values
@@ -270,6 +436,7 @@ static const char *ExecTrapSystemDepPolicyName(int Policy)
 	}
 	return "unknown";
 }
+#endif
 
 static void ExecTrapLogExecuteFlags(const char *When, ULONG Flags)
 {
@@ -295,22 +462,25 @@ static BOOL ExecTrapInitDep(HMODULE Kernel32, PULONG Original, PBOOL EnabledByUs
 	// 32-bit: make sure DEP is on for this process so that execute traps can
 	// fire, remembering what the sample would otherwise have had.
 	// Returns TRUE if the original execute flags are known.
+#ifdef DEBUG_COMMENTS
 	_GetSystemDEPPolicy pGetSystemDEPPolicy;
 	PIMAGE_NT_HEADERS NtHeaders = GetNtHeaders((PVOID)GetModuleHandle(NULL));
+#endif
 	ULONG Wanted, Now;
 	NTSTATUS Status;
 	DWORD LookupError;
 
 	*EnabledByUs = FALSE;
 
+#ifdef DEBUG_COMMENTS
 	pGetSystemDEPPolicy = Kernel32 ? (_GetSystemDEPPolicy)GetProcAddress(Kernel32, "GetSystemDEPPolicy") : NULL;
-
 	// For diagnosis: with the default client policy (OptIn) a 32-bit image built
 	// without /NXCOMPAT starts with DEP off
-#ifdef DEBUG_COMMENTS
 	DebugOutput("ExecTrap: 32-bit process; system DEP policy %s; main image NX_COMPAT %s.\n",
 		pGetSystemDEPPolicy ? ExecTrapSystemDepPolicyName(pGetSystemDEPPolicy()) : "unavailable",
 		NtHeaders ? ((NtHeaders->OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_NX_COMPAT) ? "set" : "not set") : "unreadable");
+#else
+	UNREFERENCED_PARAMETER(Kernel32);
 #endif
 
 	switch (ExecTrapReadExecuteFlags(Original, &Status, &LookupError))
@@ -364,8 +534,9 @@ static BOOL ExecTrapInitDep(HMODULE Kernel32, PULONG Original, PBOOL EnabledByUs
 
 typedef enum _EXECTRAP_CANARY
 {
-	EXECTRAP_CANARY_LIVE,				// execute fault at the canary page
+	EXECTRAP_CANARY_LIVE,				// execute fault at the canary page intercepted by RtlDispatchException hook
 	EXECTRAP_CANARY_NO_FAULT,			// the ret ran: NX is not enforced
+	EXECTRAP_CANARY_UNHOOKED,			// execute fault reached SEH without passing through ExecTrapExceptionHandler
 	EXECTRAP_CANARY_OTHER_EXCEPTION,	// some other exception was raised
 	EXECTRAP_CANARY_ALLOC_FAILED		// the canary page could not be allocated
 } EXECTRAP_CANARY;
@@ -382,8 +553,10 @@ static EXECTRAP_CANARY ExecTrapCanary(PVOID *CanaryAddress, PDWORD Code, PULONG_
 {
 	// Execute a ret from a read/write page. This tests everything an execute
 	// trap needs at once: NX exposed to the guest, a PAE kernel on 32-bit
-	// Windows, and DEP in effect for this process. On x64 a fault in a page with
-	// no unwind data is unwound as a leaf function, back to this frame.
+	// Windows, DEP in effect for this process, and the RtlDispatchException
+	// hook wired into ExecTrapExceptionHandler. When hooked, ExecTrapExceptionHandler
+	// promotes the canary page to PAGE_EXECUTE_READ and returns TRUE so the ret
+	// runs cleanly without reaching VEHs, log_exceptions or SEH.
 	volatile EXECTRAP_CANARY Result = EXECTRAP_CANARY_NO_FAULT;
 	PUCHAR Page;
 
@@ -404,22 +577,28 @@ static EXECTRAP_CANARY ExecTrapCanary(PVOID *CanaryAddress, PDWORD Code, PULONG_
 	}
 
 	Page[0] = 0xC3;	// ret
-	ExecTrapCanaryPage = Page;
+	InterlockedExchange(&ExecTrapCanarySeen, 0);
+	InterlockedExchangePointer(&ExecTrapCanaryPage, Page);
 	*CanaryAddress = Page;
 
 	__try
 	{
 		((void (*)(void))Page)();
+		if (InterlockedCompareExchange(&ExecTrapCanarySeen, 0, 0) != 0)
+			Result = EXECTRAP_CANARY_LIVE;
+		else
+			Result = EXECTRAP_CANARY_NO_FAULT;
 	}
 	__except(ExecTrapCanaryFilter(GetExceptionInformation(), Code, Info0, Info1))
 	{
-		if (*Code == EXCEPTION_ACCESS_VIOLATION && *Info0 == EXCEPTION_EXECUTE_FAULT && *Info1 == (ULONG_PTR)Page)
-			Result = EXECTRAP_CANARY_LIVE;
+		if (*Code == EXCEPTION_ACCESS_VIOLATION && *Info0 == EXCEPTION_EXECUTE_FAULT && *Info1 == (ULONG_PTR)Page &&
+			InterlockedCompareExchange(&ExecTrapCanarySeen, 0, 0) == 0)
+			Result = EXECTRAP_CANARY_UNHOOKED;
 		else
 			Result = EXECTRAP_CANARY_OTHER_EXCEPTION;
 	}
 
-	ExecTrapCanaryPage = NULL;
+	InterlockedExchangePointer(&ExecTrapCanaryPage, NULL);
 	VirtualFree(Page, 0, MEM_RELEASE);
 
 	hook_enable();
@@ -431,16 +610,17 @@ static EXECTRAP_CANARY ExecTrapCanary(PVOID *CanaryAddress, PDWORD Code, PULONG_
 void ExecTrapInit(void)
 //**************************************************************************************
 {
-	HMODULE Kernel32 = GetModuleHandleA("kernel32"), Ntdll = GetModuleHandleA("ntdll");
+	HMODULE Kernel32 = GetModuleHandleA("kernel32");
+#ifndef _WIN64
+	HMODULE Ntdll = GetModuleHandleA("ntdll");
+	ULONG Original = 0;
+	BOOL OriginalKnown, EnabledByUs = FALSE;
+#endif
 	_GetProcessMitigationPolicy pGetProcessMitigationPolicy;
 	DWORD CfgPolicy = 0, CanaryCode, CanaryError;
 	ULONG_PTR CanaryInfo0, CanaryInfo1;
 	PVOID CanaryAddress;
 	EXECTRAP_CANARY Canary;
-#ifndef _WIN64
-	ULONG Original = 0;
-	BOOL OriginalKnown, EnabledByUs = FALSE;
-#endif
 
 	unsigned int i;
 
@@ -460,10 +640,12 @@ void ExecTrapInit(void)
 			DebugOutput("ExecTrap: %s not found (module 0x%p): its frames will not be skipped when finding the requester.\n", ExecTrapPlumbing[i].Name, Module);
 	}
 
+#ifndef _WIN64
 	pExecTrapQueryProcess = Ntdll ? (_ExecTrapNtQueryInformationProcess)GetProcAddress(Ntdll, "NtQueryInformationProcess") : NULL;
 	if (!pExecTrapQueryProcess)
 		ExecTrapQueryLookupError = GetLastError();
 	pExecTrapSetProcess = Ntdll ? (_ExecTrapNtSetInformationProcess)GetProcAddress(Ntdll, "NtSetInformationProcess") : NULL;
+#endif
 
 	// Control Flow Guard: an indirect call checked by CFG into memory that was not
 	// executable when allocated is not a valid call target. That is a fast-fail,
@@ -520,10 +702,13 @@ void ExecTrapInit(void)
 	{
 		case EXECTRAP_CANARY_LIVE:
 			ExecTrapLive = TRUE;
-			DebugOutput("ExecTrap: Canary execute fault raised as expected: execute traps are live.\n");
+			DebugOutput("ExecTrap: Canary execute fault intercepted as expected: execute traps are live.\n");
 			break;
 		case EXECTRAP_CANARY_NO_FAULT:
 			DebugOutput("ExecTrap: Canary ran from a non-executable page without faulting: NX is not enforced (not exposed to the guest, a non-PAE 32-bit kernel, or DEP off). Execute traps will not be set.\n");
+			break;
+		case EXECTRAP_CANARY_UNHOOKED:
+			DebugOutput("ExecTrap: Canary execute fault reached SEH without passing through the RtlDispatchException hook: execute traps will not be set.\n");
 			break;
 		case EXECTRAP_CANARY_OTHER_EXCEPTION:
 			DebugOutput("ExecTrap: Canary raised exception 0x%x (information 0x%Ix, 0x%Ix) rather than an execute fault at canary page 0x%p. Execute traps will not be set.\n", CanaryCode, CanaryInfo0, CanaryInfo1, CanaryAddress);
@@ -534,7 +719,6 @@ void ExecTrapInit(void)
 	}
 
 #ifndef _WIN64
-#ifdef DEBUG_COMMENTS
 	if (!ExecTrapLive && EnabledByUs)
 	{
 		NTSTATUS Status;
@@ -544,7 +728,6 @@ void ExecTrapInit(void)
 		else
 			DebugOutput("ExecTrap: Restoring execute flags 0x%x failed, status 0x%x: DEP stays on for this process although traps are not live.\n", Original, Status);
 	}
-#endif
 
 	if (ExecTrapLive && OriginalKnown)
 	{
@@ -570,7 +753,9 @@ BOOL ExecTrapGetVirtualDep(PULONG Flags)
 	// The execute flags the sample believes it has, if they are virtualised
 	if (!ExecTrapVirtualDepActive)
 		return FALSE;
+	ExecTrapAcquire();
 	*Flags = ExecTrapVirtualExecuteFlags;
+	ExecTrapRelease();
 	return TRUE;
 }
 
@@ -580,6 +765,9 @@ NTSTATUS ExecTrapSetVirtualDep(ULONG Flags, PBOOL Handled)
 {
 	// A request from the sample to change its execute flags. Applied to the
 	// virtual state only, with the kernel's rules, so real DEP stays on.
+	lasterror_t lasterrors;
+	ULONG Previous;
+
 	*Handled = FALSE;
 
 	if (!ExecTrapVirtualDepActive)
@@ -587,23 +775,36 @@ NTSTATUS ExecTrapSetVirtualDep(ULONG Flags, PBOOL Handled)
 
 	*Handled = TRUE;
 
-	if (ExecTrapVirtualExecuteFlags & MEM_EXECUTE_OPTION_PERMANENT)
+	get_lasterrors(&lasterrors);
+
+	ExecTrapAcquire();
+	Previous = ExecTrapVirtualExecuteFlags;
+
+	if (Previous & MEM_EXECUTE_OPTION_PERMANENT)
 	{
-		DebugOutput("ExecTrap: Sample request for execute flags 0x%x refused: its flags 0x%x are permanent (emulated STATUS_ACCESS_DENIED).\n", Flags, ExecTrapVirtualExecuteFlags);
+		ExecTrapRelease();
+		DebugOutput("ExecTrap: Sample request for execute flags 0x%x refused: its flags 0x%x are permanent (emulated STATUS_ACCESS_DENIED).\n", Flags, Previous);
+		set_lasterrors(&lasterrors);
 		return EXECTRAP_STATUS_ACCESS_DENIED;
 	}
 
-	if ((Flags & (MEM_EXECUTE_OPTION_ENABLE | MEM_EXECUTE_OPTION_DISABLE)) != MEM_EXECUTE_OPTION_ENABLE &&
-		(Flags & (MEM_EXECUTE_OPTION_ENABLE | MEM_EXECUTE_OPTION_DISABLE)) != MEM_EXECUTE_OPTION_DISABLE)
+	if ((Flags & ~EXECTRAP_VALID_EXECUTE_FLAGS) != 0 ||
+		((Flags & (MEM_EXECUTE_OPTION_ENABLE | MEM_EXECUTE_OPTION_DISABLE)) != MEM_EXECUTE_OPTION_ENABLE &&
+		 (Flags & (MEM_EXECUTE_OPTION_ENABLE | MEM_EXECUTE_OPTION_DISABLE)) != MEM_EXECUTE_OPTION_DISABLE) ||
+		((Flags & MEM_EXECUTE_OPTION_ENABLE) && (Flags & MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION)))
 	{
-		DebugOutput("ExecTrap: Sample request for execute flags 0x%x refused: exactly one of ENABLE and DISABLE must be set (emulated STATUS_INVALID_PARAMETER).\n", Flags);
+		ExecTrapRelease();
+		DebugOutput("ExecTrap: Sample request for execute flags 0x%x refused: invalid execute flags combination (emulated STATUS_INVALID_PARAMETER).\n", Flags);
+		set_lasterrors(&lasterrors);
 		return EXECTRAP_STATUS_INVALID_PARAMETER;
 	}
 
 	ExecTrapVirtualExecuteFlags = Flags;
 	InterlockedExchange(&ExecTrapEmulateDepOff, ExecTrapFlagsDepOn(Flags) ? 0 : 1);
+	ExecTrapRelease();
 
 	DebugOutput("ExecTrap: Sample set execute flags 0x%x: DEP %s for the sample (emulated); real DEP stays on.\n", Flags, ExecTrapFlagsDepOn(Flags) ? "on" : "off");
+	set_lasterrors(&lasterrors);
 
 	return 0;
 }
@@ -715,7 +916,7 @@ BOOL ExecTrapWanted(PVOID Address, ULONG Protect, ULONG_PTR StackPointer, ULONG_
 	MEMORY_BASIC_INFORMATION MemInfo;
 	ULONG_PTR Requester = 0;
 	UNICODE_STRING *RequesterModule;
-	unsigned int *Count;
+	unsigned int Count;
 	DWORD LookupError, QueryError;
 	ULONG ExecuteFlags;
 	NTSTATUS Status;
@@ -729,13 +930,17 @@ BOOL ExecTrapWanted(PVOID Address, ULONG Protect, ULONG_PTR StackPointer, ULONG_
 
 	if (!g_dll_main_complete)
 	{
+#ifdef DEBUG_COMMENTS
 		DebugOutput("ExecTrap: Not trapping 0x%p (protection 0x%x): monitor initialisation not complete.\n", Address, Protect);
+#endif
 		return FALSE;
 	}
 
 	if (!ExecTrapInitialised)
 	{
+#ifdef DEBUG_COMMENTS
 		DebugOutput("ExecTrap: Not trapping 0x%p (protection 0x%x): ExecTrapInit has not run.\n", Address, Protect);
+#endif
 		return FALSE;
 	}
 
@@ -764,11 +969,17 @@ BOOL ExecTrapWanted(PVOID Address, ULONG Protect, ULONG_PTR StackPointer, ULONG_
 	// JIT compilers and runtimes, in either mode
 	if (ExecTrapIsJitModule(RequesterModule))
 	{
+		BOOL FirstLog = FALSE;
+		ExecTrapAcquire();
 		if (!lookup_get(&g_exectrap_jit_logged, (ULONG_PTR)RequesterModule, NULL))
 		{
 			lookup_add(&g_exectrap_jit_logged, (ULONG_PTR)RequesterModule, 1);
-			DebugOutput("ExecTrap: Not trapping requests from JIT/runtime module %wZ (first at 0x%p, requester 0x%p); further requests from it are not logged.\n", RequesterModule, Address, (PVOID)Requester);
+			FirstLog = TRUE;
 		}
+		ExecTrapRelease();
+
+		if (FirstLog)
+			DebugOutput("ExecTrap: Not trapping requests from JIT/runtime module %wZ (first at 0x%p, requester 0x%p); further requests from it are not logged.\n", RequesterModule, Address, (PVOID)Requester);
 #ifdef DEBUG_COMMENTS
 		else
 			DebugOutput("ExecTrap: Not trapping 0x%p (protection 0x%x): requested by JIT/runtime module %wZ at 0x%p.\n", Address, Protect, RequesterModule, (PVOID)Requester);
@@ -844,7 +1055,9 @@ BOOL ExecTrapWanted(PVOID Address, ULONG Protect, ULONG_PTR StackPointer, ULONG_
 
 	if (MemInfo.Type == MEM_IMAGE)
 	{
+#ifdef DEBUG_COMMENTS
 		DebugOutput("ExecTrap: Not trapping 0x%p (protection 0x%x): image-backed memory (allocation 0x%p).\n", Address, Protect, MemInfo.AllocationBase);
+#endif
 		return FALSE;
 	}
 
@@ -860,10 +1073,10 @@ BOOL ExecTrapWanted(PVOID Address, ULONG Protect, ULONG_PTR StackPointer, ULONG_
 		return FALSE;
 	}
 
-	Count = (unsigned int *)lookup_get(&g_exectrap_counts, (ULONG_PTR)MemInfo.AllocationBase, NULL);
-	if (Count && *Count >= EXECTRAP_REGION_LIMIT)
+	Count = ExecTrapGetAllocCount(MemInfo.AllocationBase);
+	if (Count >= EXECTRAP_REGION_LIMIT)
 	{
-		DebugOutput("ExecTrap: Not trapping 0x%p (protection 0x%x): allocation 0x%p has already been trapped %d times (limit %d).\n", Address, Protect, MemInfo.AllocationBase, *Count, EXECTRAP_REGION_LIMIT);
+		DebugOutput("ExecTrap: Not trapping 0x%p (protection 0x%x): allocation 0x%p has already been trapped %d times (limit %d).\n", Address, Protect, MemInfo.AllocationBase, Count, EXECTRAP_REGION_LIMIT);
 		return FALSE;
 	}
 
@@ -913,11 +1126,9 @@ static PEXECTRAP ExecTrapRemoveRangeLocked(PVOID Base, SIZE_T Size, PEXECTRAP *S
 			*Link = Entry->Next;
 			Entry->Next = Removed;
 			Removed = Entry;
+			InterlockedDecrement(&ExecTrapListCount);
 			continue;
 		}
-
-		// The content hash taken when armed no longer describes a trimmed range
-		Entry->ArmHash = 0;
 
 		if (Start <= EntryStart)
 		{
@@ -943,6 +1154,7 @@ static PEXECTRAP ExecTrapRemoveRangeLocked(PVOID Base, SIZE_T Size, PEXECTRAP *S
 				Tail->Size = (SIZE_T)(EntryEnd - End);
 				Tail->Next = Entry->Next;
 				Entry->Next = Tail;
+				InterlockedIncrement(&ExecTrapListCount);
 				Link = &Tail->Next;
 				continue;
 			}
@@ -974,23 +1186,37 @@ void ExecTrapDisarmRange(PVOID Base, SIZE_T Size)
 {
 	// Forget any traps in a range whose protection has been superseded or which
 	// has been decommitted. The protection of the pages in the range is not touched.
-	PEXECTRAP Spare, Removed;
+	PEXECTRAP LocalSpare = NULL, Removed;
 	EXECTRAP LostTail;
 
-	if (!ExecTrapList || !Base || !Size)
+	if (!Base || !Size)
 		return;
 
 	ExecTrapAlign(&Base, &Size);
 
-	Spare = (PEXECTRAP)calloc(1, sizeof(EXECTRAP));
+	if (InterlockedCompareExchange(&ExecTrapListCount, 0, 0) != 0 &&
+		InterlockedCompareExchange(&ExecTrapHasSpare, 0, 0) == 0)
+		LocalSpare = (PEXECTRAP)calloc(1, sizeof(EXECTRAP));
 
 	ExecTrapAcquire();
-	Removed = ExecTrapRemoveRangeLocked(Base, Size, &Spare, &LostTail);
+	if (LocalSpare && !ExecTrapSpare)
+	{
+		ExecTrapSpare = LocalSpare;
+		LocalSpare = NULL;
+	}
+	ExecTrapClearRecentRangeLocked(Base, Size);
+	Removed = ExecTrapRemoveRangeLocked(Base, Size, LocalSpare ? &LocalSpare : &ExecTrapSpare, &LostTail);
+	if (LocalSpare && !ExecTrapSpare)
+	{
+		ExecTrapSpare = LocalSpare;
+		LocalSpare = NULL;
+	}
+	InterlockedExchange(&ExecTrapHasSpare, ExecTrapSpare ? 1 : 0);
 	ExecTrapRelease();
 
 	ExecTrapFreeChain(Removed);
-	if (Spare)
-		free(Spare);
+	if (LocalSpare)
+		free(LocalSpare);
 
 	if (LostTail.Size)
 		ExecTrapGiveBack(LostTail.Base, LostTail.Size, LostTail.Requested, "Out of memory splitting an armed range on disarm");
@@ -1002,20 +1228,27 @@ void ExecTrapDisarmAllocation(PVOID AllocationBase)
 {
 	// Forget all traps and trap history for an allocation which has been released
 	PEXECTRAP *Link, Entry, Removed = NULL;
+	PEXECTRAP_ALLOC *AllocLink, AllocEntry, RemovedAlloc = NULL;
 
 	if (!AllocationBase)
 		return;
 
-	if (lookup_get(&g_exectrap_counts, (ULONG_PTR)AllocationBase, NULL))
-		lookup_del(&g_exectrap_counts, (ULONG_PTR)AllocationBase);
-
-	if (lookup_get(&g_exectrap_dumps, (ULONG_PTR)AllocationBase, NULL))
-		lookup_del(&g_exectrap_dumps, (ULONG_PTR)AllocationBase);
-
-	if (!ExecTrapList)
-		return;
-
 	ExecTrapAcquire();
+	ExecTrapClearRecentAllocationLocked(AllocationBase);
+
+	AllocLink = &ExecTrapAllocList;
+	while ((AllocEntry = *AllocLink) != NULL)
+	{
+		if (AllocEntry->AllocationBase == AllocationBase)
+		{
+			*AllocLink = AllocEntry->Next;
+			AllocEntry->Next = RemovedAlloc;
+			RemovedAlloc = AllocEntry;
+		}
+		else
+			AllocLink = &AllocEntry->Next;
+	}
+
 	Link = &ExecTrapList;
 	while ((Entry = *Link) != NULL)
 	{
@@ -1024,6 +1257,7 @@ void ExecTrapDisarmAllocation(PVOID AllocationBase)
 			*Link = Entry->Next;
 			Entry->Next = Removed;
 			Removed = Entry;
+			InterlockedDecrement(&ExecTrapListCount);
 		}
 		else
 			Link = &Entry->Next;
@@ -1031,19 +1265,23 @@ void ExecTrapDisarmAllocation(PVOID AllocationBase)
 	ExecTrapRelease();
 
 	ExecTrapFreeChain(Removed);
+	while (RemovedAlloc)
+	{
+		PEXECTRAP_ALLOC Next = RemovedAlloc->Next;
+		free(RemovedAlloc);
+		RemovedAlloc = Next;
+	}
 }
 
 //**************************************************************************************
-void ExecTrapArm(PVOID Base, SIZE_T Size, ULONG Requested, ULONG Applied, BOOL HashContent)
+void ExecTrapArm(PVOID Base, SIZE_T Size, ULONG Requested, ULONG Applied)
 //**************************************************************************************
 {
 	// Record that [Base, Base+Size) has been given protection 'Applied' in place
 	// of the executable protection 'Requested'. Every path that fails to record
-	// the trap gives the sample the protection it asked for. HashContent is set
-	// for protection changes, where the content is already in place (and is
-	// dumped by the unpacker at that point); new allocations are empty.
+	// the trap gives the sample the protection it asked for.
 	MEMORY_BASIC_INFORMATION MemInfo;
-	PEXECTRAP Entry, Spare, Removed;
+	PEXECTRAP Entry, LocalSpare = NULL, Removed;
 	EXECTRAP LostTail;
 
 	if (!Base || !Size)
@@ -1069,29 +1307,69 @@ void ExecTrapArm(PVOID Base, SIZE_T Size, ULONG Requested, ULONG Applied, BOOL H
 		return;
 	}
 
-	Spare = (PEXECTRAP)calloc(1, sizeof(EXECTRAP));
+	if (InterlockedCompareExchange(&ExecTrapHasSpare, 0, 0) == 0)
+		LocalSpare = (PEXECTRAP)calloc(1, sizeof(EXECTRAP));
 
 	Entry->Base = Base;
 	Entry->Size = Size;
 	Entry->AllocationBase = MemInfo.AllocationBase;
 	Entry->Requested = Requested;
 	Entry->Applied = Applied;
-	Entry->ArmHash = HashContent ? ExecTrapHash(Base, Size) : 0;
 
 	ExecTrapAcquire();
-	Removed = ExecTrapRemoveRangeLocked(Base, Size, &Spare, &LostTail);
+	if (LocalSpare && !ExecTrapSpare)
+	{
+		ExecTrapSpare = LocalSpare;
+		LocalSpare = NULL;
+	}
+	ExecTrapClearRecentRangeLocked(Base, Size);
+	Removed = ExecTrapRemoveRangeLocked(Base, Size, LocalSpare ? &LocalSpare : &ExecTrapSpare, &LostTail);
+	if (LocalSpare && !ExecTrapSpare)
+	{
+		ExecTrapSpare = LocalSpare;
+		LocalSpare = NULL;
+	}
+	InterlockedExchange(&ExecTrapHasSpare, ExecTrapSpare ? 1 : 0);
 	Entry->Next = ExecTrapList;
 	ExecTrapList = Entry;
+	InterlockedIncrement(&ExecTrapListCount);
 	ExecTrapRelease();
 
 	ExecTrapFreeChain(Removed);
-	if (Spare)
-		free(Spare);
+	if (LocalSpare)
+		free(LocalSpare);
 
 	if (LostTail.Size)
 		ExecTrapGiveBack(LostTail.Base, LostTail.Size, LostTail.Requested, "Out of memory splitting an armed range on re-arm");
 
 	DebugOutput("ExecTrap: Armed 0x%p-0x%p (allocation 0x%p), requested protection 0x%x, applied 0x%x.\n", Base, (PUCHAR)Base + Size, MemInfo.AllocationBase, Requested, Applied);
+}
+
+//**************************************************************************************
+void ExecTrapRecordProtectDump(PVOID Base, SIZE_T Size)
+//**************************************************************************************
+{
+	// Called right after ProtectionHandler actually dumped a newly-armed range,
+	// so ExecTrapDump can skip a duplicate dump if content has not changed by
+	// first execution.
+	MEMORY_BASIC_INFORMATION MemInfo;
+	lasterror_t lasterrors;
+	DWORD Hash;
+
+	if (!g_config.exec_trap || !Base || !Size)
+		return;
+
+	get_lasterrors(&lasterrors);
+	ExecTrapAlign(&Base, &Size);
+
+	if (VirtualQuery(Base, &MemInfo, sizeof(MemInfo)) && MemInfo.AllocationBase)
+	{
+		Hash = ExecTrapHash(Base, Size);
+		if (Hash)
+			ExecTrapSetLastDump(MemInfo.AllocationBase, Base, Size, Hash);
+	}
+
+	set_lasterrors(&lasterrors);
 }
 
 typedef enum _EXECTRAP_ENTRY_STATE
@@ -1103,14 +1381,27 @@ typedef enum _EXECTRAP_ENTRY_STATE
 	EXECTRAP_ENTRY_PROTECTION_CHANGED
 } EXECTRAP_ENTRY_STATE;
 
-static EXECTRAP_ENTRY_STATE ExecTrapEntryState(PEXECTRAP Entry, PMEMORY_BASIC_INFORMATION MemInfo, PDWORD Error)
+static BOOL ExecTrapProtectMatchesApplied(ULONG CurrentProtect, ULONG Applied)
+{
+	// A copy-on-write page becomes read/write once written to
+	return CurrentProtect == Applied || (Applied == PAGE_WRITECOPY && CurrentProtect == PAGE_READWRITE);
+}
+
+static ULONG ExecTrapRestoreProtectForPage(ULONG CurrentProtect, ULONG Applied, ULONG Requested)
+{
+	if (Applied == PAGE_WRITECOPY && CurrentProtect == PAGE_READWRITE)
+		return PAGE_EXECUTE_READWRITE;
+	return Requested;
+}
+
+static EXECTRAP_ENTRY_STATE ExecTrapEntryState(PEXECTRAP Entry, PVOID QueryAddress, PMEMORY_BASIC_INFORMATION MemInfo, PDWORD Error)
 {
 	// Guard against memory freed, unmapped or re-protected by a route which
-	// bypassed the hooks: the pages must still be as we left them
+	// bypassed the hooks: the queried page must still be as we left it
 	*Error = 0;
 	memset(MemInfo, 0, sizeof(*MemInfo));
 
-	if (!VirtualQuery(Entry->Base, MemInfo, sizeof(*MemInfo)))
+	if (!VirtualQuery(QueryAddress, MemInfo, sizeof(*MemInfo)))
 	{
 		*Error = GetLastError();
 		return EXECTRAP_ENTRY_QUERY_FAILED;
@@ -1122,8 +1413,7 @@ static EXECTRAP_ENTRY_STATE ExecTrapEntryState(PEXECTRAP Entry, PMEMORY_BASIC_IN
 	if (MemInfo->AllocationBase != Entry->AllocationBase)
 		return EXECTRAP_ENTRY_ALLOCATION_CHANGED;
 
-	// A copy-on-write page becomes read/write once written to
-	if (MemInfo->Protect != Entry->Applied && !(Entry->Applied == PAGE_WRITECOPY && MemInfo->Protect == PAGE_READWRITE))
+	if (!ExecTrapProtectMatchesApplied(MemInfo->Protect, Entry->Applied))
 		return EXECTRAP_ENTRY_PROTECTION_CHANGED;
 
 	return EXECTRAP_ENTRY_VALID;
@@ -1163,7 +1453,7 @@ BOOL ExecTrapQuery(PVOID Address, PULONG Protect)
 	DWORD Error;
 	BOOL Found = FALSE;
 
-	if (!ExecTrapList || !Address)
+	if (!Address || InterlockedCompareExchange(&ExecTrapListCount, 0, 0) == 0)
 		return FALSE;
 
 	ExecTrapAcquire();
@@ -1181,7 +1471,7 @@ BOOL ExecTrapQuery(PVOID Address, PULONG Protect)
 	if (!Found)
 		return FALSE;
 
-	State = ExecTrapEntryState(&Copy, &MemInfo, &Error);
+	State = ExecTrapEntryState(&Copy, Address, &MemInfo, &Error);
 	if (State != EXECTRAP_ENTRY_VALID)
 	{
 		ExecTrapLogEntryState("Dropping stale trap on protection change", &Copy, State, &MemInfo, Error);
@@ -1189,19 +1479,25 @@ BOOL ExecTrapQuery(PVOID Address, PULONG Protect)
 		return FALSE;
 	}
 
-	*Protect = Copy.Requested;
+	*Protect = ExecTrapRestoreProtectForPage(MemInfo.Protect, Copy.Applied, Copy.Requested);
 	return TRUE;
 }
 
-static void ExecTrapDump(PVOID Address, ULONG Protect, PVOID RangeBase, SIZE_T RangeSize, DWORD ArmHash)
+static void ExecTrapDump(PVOID Address, ULONG Protect, PVOID RangeBase, SIZE_T RangeSize)
 {
 	// Dump the region containing Address on its first execution. RangeBase and
 	// RangeSize are the trapped (or emulated) range, used to tell whether its
 	// content has changed since it was last dumped.
 	PTRACKEDREGION TrackedRegion;
-	SIZE_T AccessibleSize;
-	EXECTRAP_LAST_DUMP *LastDump;
+	SIZE_T AccessibleSize, RangeAccessible;
+	BOOL BaseCoversAddress, BaseNonZero, Dumped = FALSE;
 	DWORD Hash;
+
+	if (!g_config.loaderlock_scans && loader_lock_held())
+	{
+		DebugOutput("ExecTrap: Not dumping at 0x%p: loader lock is held.\n", Address);
+		return;
+	}
 
 	TrackedRegion = GetTrackedRegion(Address);
 
@@ -1228,32 +1524,33 @@ static void ExecTrapDump(PVOID Address, ULONG Protect, PVOID RangeBase, SIZE_T R
 	}
 
 	AccessibleSize = GetAccessibleSize(TrackedRegion->AllocationBase);
-	if (!AccessibleSize)
-	{
-		DebugOutput("ExecTrap: Not dumping at 0x%p: region 0x%p is not accessible from its base.\n", Address, TrackedRegion->AllocationBase);
-		return;
-	}
+	BaseNonZero = AccessibleSize && ScanForNonZero(TrackedRegion->AllocationBase, AccessibleSize);
+	BaseCoversAddress = AccessibleSize &&
+		(ULONG_PTR)Address >= (ULONG_PTR)TrackedRegion->AllocationBase &&
+		(ULONG_PTR)Address < (ULONG_PTR)TrackedRegion->AllocationBase + AccessibleSize;
 
-	if (!ScanForNonZero(TrackedRegion->AllocationBase, AccessibleSize))
+	if (!BaseCoversAddress || !BaseNonZero)
 	{
-		DebugOutput("ExecTrap: Not dumping at 0x%p: region 0x%p (0x%Ix accessible bytes) is all zero.\n", Address, TrackedRegion->AllocationBase, AccessibleSize);
-		return;
+		RangeAccessible = GetAccessibleSize(RangeBase);
+		if (!RangeAccessible)
+		{
+			DebugOutput("ExecTrap: Not dumping at 0x%p: region 0x%p and range 0x%p are not accessible.\n", Address, TrackedRegion->AllocationBase, RangeBase);
+			return;
+		}
+		if (!ScanForNonZero(RangeBase, min(RangeAccessible, RangeSize)))
+		{
+			DebugOutput("ExecTrap: Not dumping at 0x%p: range 0x%p (0x%Ix accessible bytes) is all zero.\n", Address, RangeBase, min(RangeAccessible, RangeSize));
+			return;
+		}
 	}
 
 	Hash = ExecTrapHash(RangeBase, RangeSize);
 
 	if (Hash)
 	{
-		LastDump = (EXECTRAP_LAST_DUMP *)lookup_get(&g_exectrap_dumps, (ULONG_PTR)TrackedRegion->AllocationBase, NULL);
-		if (LastDump && LastDump->RangeBase == RangeBase && LastDump->Hash == Hash)
+		if (ExecTrapMatchesLastDump(TrackedRegion->AllocationBase, RangeBase, RangeSize, Hash))
 		{
-			DebugOutput("ExecTrap: Not dumping at 0x%p: content of 0x%p-0x%p unchanged since its last trap dump.\n", Address, RangeBase, (PUCHAR)RangeBase + RangeSize);
-			return;
-		}
-
-		if (ArmHash && Hash == ArmHash && TrackedRegion->PagesDumped)
-		{
-			DebugOutput("ExecTrap: Not dumping at 0x%p: content of 0x%p-0x%p unchanged since it was made executable, when region 0x%p was dumped.\n", Address, RangeBase, (PUCHAR)RangeBase + RangeSize, TrackedRegion->AllocationBase);
+			DebugOutput("ExecTrap: Not dumping at 0x%p: content of 0x%p-0x%p unchanged since its last dump.\n", Address, RangeBase, (PUCHAR)RangeBase + RangeSize);
 			return;
 		}
 	}
@@ -1263,44 +1560,39 @@ static void ExecTrapDump(PVOID Address, ULONG Protect, PVOID RangeBase, SIZE_T R
 	// First execution is the authoritative moment to capture the region, so
 	// dump it even if it was dumped earlier (e.g. when it was made executable,
 	// before being decoded). The number of traps per allocation is limited.
-	TrackedRegion->PagesDumped = FALSE;
-	TrackedRegion->CanDump = TRUE;
+	if (!BaseCoversAddress && BaseNonZero)
+	{
+		// AllocationBase has non-zero data separated from Address by an
+		// inaccessible gap (e.g. a guard page): ProcessTrackedRegion would
+		// dump only the prefix before the gap, so dump the executed range directly.
+		CapeMetaData->DumpType = UNPACKED_SHELLCODE;
+		CapeMetaData->Address = RangeBase;
+		Dumped = DumpRange(RangeBase, RangeSize);
+		if (Dumped)
+		{
+			TrackedRegion->PagesDumped = TRUE;
+			TrackedRegion->DumpCount++;
+		}
+	}
+	else
+	{
+		if (!BaseNonZero)
+			TrackedRegion->Caller = Address;
+		TrackedRegion->PagesDumped = FALSE;
+		TrackedRegion->CanDump = TRUE;
+		ProcessTrackedRegion(TrackedRegion);
+		Dumped = TrackedRegion->PagesDumped;
+	}
 
-	ProcessTrackedRegion(TrackedRegion);
-
-	if (TrackedRegion->PagesDumped)
+	if (Dumped)
 	{
 		DebugOutput("ExecTrap: Dumped region at 0x%p on first execution at 0x%p.\n", TrackedRegion->AllocationBase, Address);
 
 		if (Hash)
-		{
-			LastDump = (EXECTRAP_LAST_DUMP *)lookup_get(&g_exectrap_dumps, (ULONG_PTR)TrackedRegion->AllocationBase, NULL);
-			if (!LastDump)
-				LastDump = (EXECTRAP_LAST_DUMP *)lookup_add(&g_exectrap_dumps, (ULONG_PTR)TrackedRegion->AllocationBase, sizeof(EXECTRAP_LAST_DUMP));
-			if (LastDump)
-			{
-				LastDump->RangeBase = RangeBase;
-				LastDump->Hash = Hash;
-			}
-			else
-				DebugOutput("ExecTrap: Out of memory recording the dump of region 0x%p, a repeat with the same content will be dumped again.\n", TrackedRegion->AllocationBase);
-		}
+			ExecTrapSetLastDump(TrackedRegion->AllocationBase, RangeBase, RangeSize, Hash);
 	}
 	else
 		DebugOutput("ExecTrap: Region at 0x%p not dumped on first execution at 0x%p: ProcessTrackedRegion declined or failed (its output above gives the reason; none means a system-path mapped image judged unmodified).\n", TrackedRegion->AllocationBase, Address);
-}
-
-static unsigned int ExecTrapCountTrap(PVOID AllocationBase)
-{
-	unsigned int *Count = (unsigned int *)lookup_get(&g_exectrap_counts, (ULONG_PTR)AllocationBase, NULL);
-	if (!Count)
-		Count = (unsigned int *)lookup_add(&g_exectrap_counts, (ULONG_PTR)AllocationBase, sizeof(unsigned int));
-	if (!Count)
-	{
-		DebugOutput("ExecTrap: Out of memory counting traps for allocation 0x%p, the per-allocation limit will not apply to it.\n", AllocationBase);
-		return 0;
-	}
-	return ++(*Count);
 }
 
 static BOOL ExecTrapEmulateNoDep(PVOID Address, ULONG_PTR FaultPage)
@@ -1374,7 +1666,7 @@ static BOOL ExecTrapEmulateNoDep(PVOID Address, ULONG_PTR FaultPage)
 		return TRUE;
 	}
 
-	ExecTrapDump(Address, Executable, (PVOID)FaultPage, SystemInfo.dwPageSize, 0);
+	ExecTrapDump(Address, Executable, (PVOID)FaultPage, SystemInfo.dwPageSize);
 
 	return TRUE;
 }
@@ -1387,14 +1679,18 @@ BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 	// was an execute fault this handler dealt with, in which case the faulting
 	// instruction can simply be retried: either in an armed range, now made
 	// executable again, or (emulating DEP-off) in a page now made executable.
-	PVOID Address;
+	lasterror_t lasterrors;
+	PVOID Address, CanaryPage;
 	ULONG_PTR FaultPage;
 	PEXECTRAP *Link, Entry, Hit = NULL;
 	MEMORY_BASIC_INFORMATION MemInfo;
 	EXECTRAP_ENTRY_STATE State = EXECTRAP_ENTRY_VALID;
 	DWORD OldProtect, StateError = 0, RangeError = 0, PageError = 0, RecentError = 0;
-	BOOL Restored = FALSE, RangeRestored = FALSE, InRecent = FALSE, RecentQueried = FALSE;
-	unsigned int i, PagesFailed = 0;
+	ULONG RestoreProtect = 0;
+	BOOL Restored = FALSE, RangeRestored = FALSE, RangeUniform = FALSE, InRecent = FALSE, RecentQueried = FALSE;
+	unsigned int i, Count, PagesFailed = 0;
+
+	UNREFERENCED_PARAMETER(Context);
 
 	if (!g_config.exec_trap)
 		return FALSE;
@@ -1412,10 +1708,22 @@ BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 
 	FaultPage = (ULONG_PTR)Address & ~((ULONG_PTR)SystemInfo.dwPageSize - 1);
 
-	// The initialisation canary must reach its own handler
-	if (ExecTrapCanaryPage && FaultPage == (ULONG_PTR)ExecTrapCanaryPage)
-		return FALSE;
+	// The initialisation canary: handle it right here so it verifies the
+	// RtlDispatchException hook end-to-end without reaching VEHs or log_exceptions
+	CanaryPage = ExecTrapCanaryPage;
+	if (CanaryPage && FaultPage == (ULONG_PTR)CanaryPage)
+	{
+		BOOL CanaryRestored;
+		get_lasterrors(&lasterrors);
+		hook_disable();
+		InterlockedExchange(&ExecTrapCanarySeen, 1);
+		CanaryRestored = VirtualProtect(CanaryPage, SystemInfo.dwPageSize, PAGE_EXECUTE_READ, &OldProtect) != 0;
+		hook_enable();
+		set_lasterrors(&lasterrors);
+		return CanaryRestored;
+	}
 
+	get_lasterrors(&lasterrors);
 	hook_disable();
 
 	ExecTrapAcquire();
@@ -1425,6 +1733,7 @@ BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 		if ((ULONG_PTR)Address >= (ULONG_PTR)Entry->Base && (ULONG_PTR)Address < (ULONG_PTR)Entry->Base + Entry->Size)
 		{
 			*Link = Entry->Next;
+			InterlockedDecrement(&ExecTrapListCount);
 			Hit = Entry;
 			break;
 		}
@@ -1432,25 +1741,55 @@ BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 
 	if (Hit)
 	{
-		State = ExecTrapEntryState(Hit, &MemInfo, &StateError);
+		State = ExecTrapEntryState(Hit, (PVOID)FaultPage, &MemInfo, &StateError);
 
 		// If the range could not be queried we cannot tell whether it is ours,
 		// but restoring the protection asked for is still the safe course
 		if (State == EXECTRAP_ENTRY_VALID || State == EXECTRAP_ENTRY_QUERY_FAILED)
 		{
+			RestoreProtect = (State == EXECTRAP_ENTRY_VALID)
+				? ExecTrapRestoreProtectForPage(MemInfo.Protect, Hit->Applied, Hit->Requested)
+				: Hit->Requested;
+
+			RangeUniform = (State == EXECTRAP_ENTRY_VALID) &&
+				(ULONG_PTR)MemInfo.BaseAddress <= (ULONG_PTR)Hit->Base &&
+				(ULONG_PTR)MemInfo.BaseAddress + MemInfo.RegionSize >= (ULONG_PTR)Hit->Base + Hit->Size;
+
 			// Restore what was asked for while the lock is held, so that another
 			// thread faulting on the same range finds it executable once it gets in
-			RangeRestored = VirtualProtect(Hit->Base, Hit->Size, Hit->Requested, &OldProtect);
-			Restored = RangeRestored;
+			if (RangeUniform || State == EXECTRAP_ENTRY_QUERY_FAILED)
+			{
+				RangeRestored = VirtualProtect(Hit->Base, Hit->Size, RestoreProtect, &OldProtect);
+				Restored = RangeRestored;
+				if (!RangeRestored)
+					RangeError = GetLastError();
+			}
 
 			if (!RangeRestored)
 			{
-				// The range is no longer uniform: do what we can page by page
+				// The range is no longer uniform (e.g. inner pages modified outside hooks)
+				// or whole-range VirtualProtect failed: restore page by page, touching
+				// only pages that still match our armed state.
 				ULONG_PTR Page;
-				RangeError = GetLastError();
 				for (Page = (ULONG_PTR)Hit->Base; Page < (ULONG_PTR)Hit->Base + Hit->Size; Page += SystemInfo.dwPageSize)
 				{
-					if (VirtualProtect((PVOID)Page, SystemInfo.dwPageSize, Hit->Requested, &OldProtect))
+					MEMORY_BASIC_INFORMATION PageInfo;
+					ULONG PageRestore = Hit->Requested;
+					if (State == EXECTRAP_ENTRY_VALID)
+					{
+						if (!VirtualQuery((PVOID)Page, &PageInfo, sizeof(PageInfo)))
+						{
+							PagesFailed++;
+							if (Page == FaultPage)
+								PageError = GetLastError();
+							continue;
+						}
+						if (PageInfo.State != MEM_COMMIT || PageInfo.AllocationBase != Hit->AllocationBase ||
+							!ExecTrapProtectMatchesApplied(PageInfo.Protect, Hit->Applied))
+							continue;
+						PageRestore = ExecTrapRestoreProtectForPage(PageInfo.Protect, Hit->Applied, Hit->Requested);
+					}
+					if (VirtualProtect((PVOID)Page, SystemInfo.dwPageSize, PageRestore, &OldProtect))
 					{
 						if (Page == FaultPage)
 							Restored = TRUE;
@@ -1466,6 +1805,7 @@ BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 
 			ExecTrapRecent[ExecTrapRecentIndex % EXECTRAP_RECENT].Base = Hit->Base;
 			ExecTrapRecent[ExecTrapRecentIndex % EXECTRAP_RECENT].Size = Hit->Size;
+			ExecTrapRecent[ExecTrapRecentIndex % EXECTRAP_RECENT].AllocationBase = Hit->AllocationBase;
 			ExecTrapRecentIndex++;
 		}
 	}
@@ -1492,7 +1832,7 @@ BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 	if (!Hit)
 	{
 		// Logged outside the lock
-		if (InRecent && !Restored)
+		if (InRecent && !Restored && !ExecTrapEmulateDepOff)
 		{
 			if (!RecentQueried)
 				DebugOutput("ExecTrap: Execute fault at 0x%p in a recently released trap range: VirtualQuery failed, error %d, passing exception on.\n", Address, RecentError);
@@ -1500,11 +1840,12 @@ BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 				DebugOutput("ExecTrap: Execute fault at 0x%p in a recently released trap range: now state 0x%x protection 0x%x, not executable, passing exception on.\n", Address, MemInfo.State, MemInfo.Protect);
 		}
 
-		// Not one of ours: emulate DEP-off if the sample would be running without DEP
-		if (!InRecent && ExecTrapEmulateDepOff)
+		// Not one of ours (or no longer executable): emulate DEP-off if the sample would be running without DEP
+		if (!Restored && ExecTrapEmulateDepOff)
 			Restored = ExecTrapEmulateNoDep(Address, FaultPage);
 
 		hook_enable();
+		set_lasterrors(&lasterrors);
 		return Restored;
 	}
 
@@ -1515,31 +1856,37 @@ BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 	{
 		free(Hit);
 		hook_enable();
+		set_lasterrors(&lasterrors);
 		return FALSE;
 	}
 
 	if (!RangeRestored)
 	{
 		if (Restored)
-			DebugOutput("ExecTrap: Restoring protection 0x%x to 0x%p-0x%p as a whole failed (error %d); restored page by page with %d page(s) failing, faulting page restored.\n", Hit->Requested, Hit->Base, (PUCHAR)Hit->Base + Hit->Size, RangeError, PagesFailed);
+			DebugOutput("ExecTrap: Restored protection 0x%x to 0x%p-0x%p page by page (whole-range %s, error %d; %d page(s) failed), faulting page restored.\n", RestoreProtect, Hit->Base, (PUCHAR)Hit->Base + Hit->Size, RangeUniform ? "failed" : "skipped for non-uniform range", RangeError, PagesFailed);
 		else
 		{
-			DebugOutput("ExecTrap: Restoring protection 0x%x to 0x%p-0x%p failed as a whole (error %d) and for the faulting page 0x%p (error %d), %d page(s) failing; passing exception at 0x%p on.\n", Hit->Requested, Hit->Base, (PUCHAR)Hit->Base + Hit->Size, RangeError, (PVOID)FaultPage, PageError, PagesFailed, Address);
+			DebugOutput("ExecTrap: Restoring protection 0x%x to 0x%p-0x%p failed (whole-range error %d, faulting page 0x%p error %d, %d page(s) failing); passing exception at 0x%p on.\n", RestoreProtect, Hit->Base, (PUCHAR)Hit->Base + Hit->Size, RangeError, (PVOID)FaultPage, PageError, PagesFailed, Address);
 			free(Hit);
 			hook_enable();
+			set_lasterrors(&lasterrors);
 			return FALSE;
 		}
 	}
 
-	ExecTrapCountTrap(Hit->AllocationBase);
+	Count = ExecTrapCountTrap(Hit->AllocationBase);
 
-	DebugOutput("ExecTrap: First execution at 0x%p in range 0x%p-0x%p (allocation 0x%p, thread %d), protection 0x%x restored.\n", Address, Hit->Base, (PUCHAR)Hit->Base + Hit->Size, Hit->AllocationBase, GetCurrentThreadId(), Hit->Requested);
+	DebugOutput("ExecTrap: First execution at 0x%p in range 0x%p-0x%p (allocation 0x%p, thread %d), protection 0x%x restored.\n", Address, Hit->Base, (PUCHAR)Hit->Base + Hit->Size, Hit->AllocationBase, GetCurrentThreadId(), RestoreProtect);
 
-	ExecTrapDump(Address, Hit->Requested, Hit->Base, Hit->Size, Hit->ArmHash);
+	if (Count <= EXECTRAP_REGION_LIMIT)
+		ExecTrapDump(Address, RestoreProtect, Hit->Base, Hit->Size);
+	else
+		DebugOutput("ExecTrap: Not dumping at 0x%p, allocation 0x%p has reached the limit of %d trap dumps.\n", Address, Hit->AllocationBase, EXECTRAP_REGION_LIMIT);
 
 	free(Hit);
 
 	hook_enable();
+	set_lasterrors(&lasterrors);
 
 	return TRUE;
 }
@@ -1570,7 +1917,9 @@ void exec_trap_pre(exec_trap_call_t *call, PVOID *BaseAddress, PULONG Protect, B
 			Address = *BaseAddress;
 	}
 	__except(EXCEPTION_EXECUTE_HANDLER) {
+		get_lasterrors(&lasterrors);
 		DebugOutput("ExecTrap: Not trapping (protection 0x%x): BaseAddress pointer 0x%p supplied by the caller is not readable.\n", *Protect, BaseAddress);
+		set_lasterrors(&lasterrors);
 		return;
 	}
 
@@ -1601,17 +1950,21 @@ void exec_trap_post(exec_trap_call_t *call, BOOL success, PVOID Base, SIZE_T Siz
 
 	if (success) {
 		get_lasterrors(&lasterrors);
-		// a successful change of protection supersedes any trap on these pages
-		if (is_protect)
-			ExecTrapDisarmRange(Base, Size);
 		if (call->trap)
-			ExecTrapArm(Base, Size, call->requested, *Protect, is_protect);
+			ExecTrapArm(Base, Size, call->requested, *Protect);
+		else if (is_protect || InterlockedCompareExchange(&ExecTrapListCount, 0, 0) != 0)
+			// A successful protection change (or MEM_COMMIT re-protecting already-committed pages)
+			// supersedes any armed trap on these pages.
+			ExecTrapDisarmRange(Base, Size);
 		set_lasterrors(&lasterrors);
 		if (call->old_valid && OldProtect)
 			*OldProtect = call->old;
 	}
-	else if (call->trap)
+	else if (call->trap) {
+		get_lasterrors(&lasterrors);
 		DebugOutput("ExecTrap: Request at 0x%p for protection 0x%x failed with the execute bit withheld (status in the API log entry); nothing armed.\n", Base, call->requested);
+		set_lasterrors(&lasterrors);
+	}
 
 	if (call->trap)
 		*Protect = call->requested;

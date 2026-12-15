@@ -371,6 +371,9 @@
     <ClInclude Include="CAPE\Emulator.h">
       <Filter>Header Files\CAPE</Filter>
     </ClInclude>
+    <ClInclude Include="CAPE\ExecTrap.h">
+      <Filter>Header Files\CAPE</Filter>
+    </ClInclude>
     <ClInclude Include="CAPE\Scylla\DeviceNameResolver.h">
       <Filter>Header Files\CAPE\Scylla</Filter>
     </ClInclude>

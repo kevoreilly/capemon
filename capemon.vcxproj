@@ -437,6 +437,7 @@
     <ClInclude Include="CAPE\CAPE.h" />
     <ClInclude Include="CAPE\Debugger.h" />
     <ClInclude Include="CAPE\Emulator.h" />
+    <ClInclude Include="CAPE\ExecTrap.h" />
     <ClInclude Include="CAPE\Injection.h" />
     <ClInclude Include="CAPE\Scylla\ApiReader.h" />
     <ClInclude Include="CAPE\Scylla\Architecture.h" />

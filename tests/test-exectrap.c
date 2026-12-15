@@ -350,8 +350,20 @@ static void test_threads(void)
 	printf("running threads at %p\n", ThreadCode);
 	fflush(stdout);
 
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < 4; i++) {
 		threads[i] = CreateThread(NULL, 0, exec_thread, (LPVOID)(ULONG_PTR)i, 0, NULL);
+		if (!threads[i]) {
+			_snprintf(detail, sizeof(detail), "CreateThread %d failed, error %lu", i, GetLastError());
+			InterlockedExchange(&Go, 1);
+			while (--i >= 0) {
+				WaitForSingleObject(threads[i], 10000);
+				CloseHandle(threads[i]);
+			}
+			result("threads", 0, detail);
+			VirtualFree(ThreadCode, 0, MEM_RELEASE);
+			return;
+		}
+	}
 	InterlockedExchange(&Go, 1);
 	WaitForMultipleObjects(4, threads, TRUE, 10000);
 	for (i = 0; i < 4; i++) {
@@ -412,6 +424,85 @@ static void test_modifiers(void)
 	VirtualFree(p, 0, MEM_RELEASE);
 }
 
+// 8: PAGE_EXECUTE (execute-only) protection arms, runs, and restores cleanly
+static void test_page_execute(void)
+{
+	char detail[200];
+	void *p = VirtualAlloc(NULL, PageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	DWORD old = 0, armed, after;
+	int ret;
+
+	if (!p) {
+		_snprintf(detail, sizeof(detail), "VirtualAlloc failed, error %lu", GetLastError());
+		result("page_execute", 0, detail);
+		return;
+	}
+	memcpy(p, Code, sizeof(Code));
+	VirtualProtect(p, PageSize, PAGE_EXECUTE, &old);
+	armed = protection_of(p);
+	ret = run("page_execute", p);
+	after = protection_of(p);
+
+	_snprintf(detail, sizeof(detail), "armed 0x%lx (want 0x%x), returned %d, after 0x%lx (want 0x%x)", armed, PAGE_READONLY, ret, after, PAGE_EXECUTE);
+	result("page_execute", armed == PAGE_READONLY && ret == 42 && after == PAGE_EXECUTE, detail);
+	VirtualFree(p, 0, MEM_RELEASE);
+}
+
+// 9: MEM_COMMIT re-protection to PAGE_READWRITE disarms an already-armed range
+static void test_commit_disarm(void)
+{
+	char detail[200];
+	void *p = VirtualAlloc(NULL, PageSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+	DWORD old = 0;
+
+	if (!p) {
+		_snprintf(detail, sizeof(detail), "VirtualAlloc failed, error %lu", GetLastError());
+		result("commit_disarm", 0, detail);
+		return;
+	}
+	if (!VirtualAlloc(p, PageSize, MEM_COMMIT, PAGE_READWRITE)) {
+		_snprintf(detail, sizeof(detail), "re-commit VirtualAlloc failed, error %lu", GetLastError());
+		result("commit_disarm", 0, detail);
+		VirtualFree(p, 0, MEM_RELEASE);
+		return;
+	}
+	VirtualProtect(p, PageSize, PAGE_READONLY, &old);
+	_snprintf(detail, sizeof(detail), "old protection after MEM_COMMIT->RW 0x%lx (want 0x%x)", old, PAGE_READWRITE);
+	result("commit_disarm", old == PAGE_READWRITE, detail);
+	VirtualFree(p, 0, MEM_RELEASE);
+}
+
+// 10: 32-bit DEP-off emulation still works after a trapped range is re-protected to RW
+static void test_dep_off_after_trap_reuse(void)
+{
+#ifndef _WIN64
+	char detail[200];
+	void *p;
+	DWORD old = 0, after;
+	int r1, r2;
+
+	if (!OriginalDepKnown || (OriginalDepFlags & PROCESS_DEP_ENABLE)) {
+		printf("SKIP dep_off_after_trap_reuse: this process started with DEP on (run test-exectrap-nonx.exe)\n");
+		return;
+	}
+	p = VirtualAlloc(NULL, PageSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+	if (!p) {
+		_snprintf(detail, sizeof(detail), "VirtualAlloc failed, error %lu", GetLastError());
+		result("dep_off_after_trap_reuse", 0, detail);
+		return;
+	}
+	memcpy(p, Code, sizeof(Code));
+	r1 = run("dep_off_after_trap_reuse (trapped)", p);
+	VirtualProtect(p, PageSize, PAGE_READWRITE, &old);
+	r2 = run("dep_off_after_trap_reuse (rw after disarm)", p);
+	after = protection_of(p);
+
+	_snprintf(detail, sizeof(detail), "returned %d/%d, protection after 0x%lx (want 0x%x)", r1, r2, after, PAGE_EXECUTE_READWRITE);
+	result("dep_off_after_trap_reuse", r1 == 42 && r2 == 42 && after == PAGE_EXECUTE_READWRITE, detail);
+	VirtualFree(p, 0, MEM_RELEASE);
+#endif
+}
+
 int main(void)
 {
 	SYSTEM_INFO si;
@@ -440,8 +531,11 @@ int main(void)
 	test_threads();
 	test_limit();
 	test_modifiers();
+	test_page_execute();
+	test_commit_disarm();
 	test_dep_view();
 	test_dep_off_emulation();
+	test_dep_off_after_trap_reuse();
 	test_dep_set();
 
 	printf("%d failure(s)\n", Failures);

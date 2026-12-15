@@ -31,6 +31,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "CAPE\CAPE.h"
 #include "CAPE\Debugger.h"
 #include "CAPE\Emulator.h"
+#include "CAPE\ExecTrap.h"
 #include "CAPE\Injection.h"
 #include "CAPE\Unpacker.h"
 
@@ -911,6 +912,12 @@ HOOKDEF(NTSTATUS, WINAPI, NtMapViewOfSectionEx,
 	return ret;
 }
 
+static BOOL is_current_process_handle(HANDLE ProcessHandle)
+{
+	return ProcessHandle == NtCurrentProcess() ||
+		(ProcessHandle && pid_from_process_handle(ProcessHandle) == GetCurrentProcessId());
+}
+
 HOOKDEF(NTSTATUS, WINAPI, NtUnmapViewOfSection,
 	__in	  HANDLE ProcessHandle,
 	__in_opt  PVOID BaseAddress
@@ -918,17 +925,29 @@ HOOKDEF(NTSTATUS, WINAPI, NtUnmapViewOfSection,
 	SIZE_T map_size = 0; MEMORY_BASIC_INFORMATION mbi;
 	DWORD pid = pid_from_process_handle(ProcessHandle);
 	NTSTATUS ret;
+	PVOID unmap_alloc_base = BaseAddress;
 
-	if (VirtualQueryEx(ProcessHandle, BaseAddress, &mbi, sizeof(mbi)) == sizeof(mbi))
+	memset(&mbi, 0, sizeof(mbi));
+	if (VirtualQueryEx(ProcessHandle, BaseAddress, &mbi, sizeof(mbi)) == sizeof(mbi)) {
 		map_size = mbi.RegionSize;
+		if (mbi.AllocationBase)
+			unmap_alloc_base = mbi.AllocationBase;
+	}
 
 	if (g_config.injection)
 		UnmapSectionViewHandler(BaseAddress);
 
 	if (!prevent_module_unloading(BaseAddress))
 		ret = STATUS_SUCCESS;
-	else
+	else {
 		ret = Old_NtUnmapViewOfSection(ProcessHandle, BaseAddress);
+		if (g_config.exec_trap && NT_SUCCESS(ret) && unmap_alloc_base && is_current_process_handle(ProcessHandle)) {
+			lasterror_t lasterrors;
+			get_lasterrors(&lasterrors);
+			ExecTrapDisarmAllocation(unmap_alloc_base);
+			set_lasterrors(&lasterrors);
+		}
+	}
 
 	LOQ_ntstatus("process", "ppp", "ProcessHandle", ProcessHandle, "BaseAddress", BaseAddress, "RegionSize", map_size);
 
@@ -943,17 +962,29 @@ HOOKDEF(NTSTATUS, WINAPI, NtUnmapViewOfSectionEx,
 	SIZE_T map_size = 0; MEMORY_BASIC_INFORMATION mbi;
 	DWORD pid = pid_from_process_handle(ProcessHandle);
 	NTSTATUS ret;
+	PVOID unmap_alloc_base = BaseAddress;
 
-	if (VirtualQueryEx(ProcessHandle, BaseAddress, &mbi, sizeof(mbi)) == sizeof(mbi))
+	memset(&mbi, 0, sizeof(mbi));
+	if (VirtualQueryEx(ProcessHandle, BaseAddress, &mbi, sizeof(mbi)) == sizeof(mbi)) {
 		map_size = mbi.RegionSize;
+		if (mbi.AllocationBase)
+			unmap_alloc_base = mbi.AllocationBase;
+	}
 
 	if (g_config.injection)
 		UnmapSectionViewHandler(BaseAddress);
 
 	if (!prevent_module_unloading(BaseAddress))
 		ret = STATUS_SUCCESS;
-	else
+	else {
 		ret = Old_NtUnmapViewOfSectionEx(ProcessHandle, BaseAddress, Flags);
+		if (g_config.exec_trap && NT_SUCCESS(ret) && unmap_alloc_base && is_current_process_handle(ProcessHandle)) {
+			lasterror_t lasterrors;
+			get_lasterrors(&lasterrors);
+			ExecTrapDisarmAllocation(unmap_alloc_base);
+			set_lasterrors(&lasterrors);
+		}
+	}
 
 	LOQ_ntstatus("process", "pppi", "ProcessHandle", ProcessHandle, "BaseAddress", BaseAddress, "RegionSize", map_size, "Flags", Flags);
 
@@ -970,17 +1001,6 @@ HOOKDEF(HMODULE, WINAPI, LoadLibraryExW,
 	return ret;
 }
 
-// Execute trap (see CAPE\Unpacker.c)
-extern ULONG ExecTrapStripProtect(ULONG Protect);
-extern BOOL ExecTrapWanted(PVOID Address, ULONG Protect, ULONG_PTR StackPointer, ULONG_PTR FramePointer);
-extern void ExecTrapArm(PVOID Base, SIZE_T Size, ULONG Requested, ULONG Applied, BOOL HashContent);
-extern void ExecTrapDisarmRange(PVOID Base, SIZE_T Size);
-extern void ExecTrapDisarmAllocation(PVOID AllocationBase);
-extern BOOL ExecTrapQuery(PVOID Address, PULONG Protect);
-extern BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Context);
-extern void exec_trap_pre(exec_trap_call_t *call, PVOID *BaseAddress, PULONG Protect, BOOL query_old);
-extern void exec_trap_post(exec_trap_call_t *call, BOOL success, PVOID Base, SIZE_T Size, PULONG Protect, PULONG OldProtect, BOOL is_protect);
-
 HOOKDEF(NTSTATUS, WINAPI, NtAllocateVirtualMemory,
 	__in	 HANDLE ProcessHandle,
 	__inout  PVOID *BaseAddress,
@@ -991,7 +1011,8 @@ HOOKDEF(NTSTATUS, WINAPI, NtAllocateVirtualMemory,
 ) {
 	NTSTATUS ret;
 	exec_trap_call_t exec_trap;
-	BOOL exec_trap_candidate = g_config.exec_trap && NtCurrentProcess() == ProcessHandle && (AllocationType & MEM_COMMIT) && BaseAddress && RegionSize;
+	BOOL from_ntdll = is_address_in_ntdll(hook_info()->return_address);
+	BOOL exec_trap_candidate = g_config.exec_trap && !from_ntdll && is_current_process_handle(ProcessHandle) && (AllocationType & MEM_COMMIT) && BaseAddress && RegionSize;
 
 	if (exec_trap_candidate)
 		exec_trap_pre(&exec_trap, BaseAddress, &Protect, FALSE);
@@ -1002,7 +1023,7 @@ HOOKDEF(NTSTATUS, WINAPI, NtAllocateVirtualMemory,
 		exec_trap_post(&exec_trap, NT_SUCCESS(ret), NT_SUCCESS(ret) ? *BaseAddress : NULL, NT_SUCCESS(ret) ? *RegionSize : 0, &Protect, NULL, FALSE);
 
 	// Ignore heap manager and stack trace database calls
-	if (is_address_in_ntdll(hook_info()->return_address))
+	if (from_ntdll)
 		return ret;
 
 	if (NT_SUCCESS(ret) && NtCurrentProcess() == ProcessHandle) {
@@ -1030,7 +1051,8 @@ HOOKDEF(NTSTATUS, WINAPI, NtAllocateVirtualMemoryEx,
 ) {
 	NTSTATUS ret;
 	exec_trap_call_t exec_trap;
-	BOOL exec_trap_candidate = g_config.exec_trap && NtCurrentProcess() == ProcessHandle && (AllocationType & MEM_COMMIT) && BaseAddress && RegionSize;
+	BOOL from_ntdll = is_address_in_ntdll(hook_info()->return_address);
+	BOOL exec_trap_candidate = g_config.exec_trap && !from_ntdll && is_current_process_handle(ProcessHandle) && (AllocationType & MEM_COMMIT) && BaseAddress && RegionSize;
 
 	if (exec_trap_candidate)
 		exec_trap_pre(&exec_trap, BaseAddress, &PageProtection, FALSE);
@@ -1041,7 +1063,7 @@ HOOKDEF(NTSTATUS, WINAPI, NtAllocateVirtualMemoryEx,
 		exec_trap_post(&exec_trap, NT_SUCCESS(ret), NT_SUCCESS(ret) ? *BaseAddress : NULL, NT_SUCCESS(ret) ? *RegionSize : 0, &PageProtection, NULL, FALSE);
 
 	// Ignore heap manager and stack trace database calls
-	if (is_address_in_ntdll(hook_info()->return_address))
+	if (from_ntdll)
 		return ret;
 
 	if (NT_SUCCESS(ret) && NtCurrentProcess() == ProcessHandle) {
@@ -1323,7 +1345,7 @@ HOOKDEF(NTSTATUS, WINAPI, NtProtectVirtualMemory,
 	}
 
 	exec_trap_call_t exec_trap;
-	BOOL exec_trap_candidate = g_config.exec_trap && NtCurrentProcess() == ProcessHandle && BaseAddress && NumberOfBytesToProtect && !OriginalNewAccessProtection;
+	BOOL exec_trap_candidate = g_config.exec_trap && is_current_process_handle(ProcessHandle) && BaseAddress && NumberOfBytesToProtect && !OriginalNewAccessProtection;
 
 	if (exec_trap_candidate)
 		exec_trap_pre(&exec_trap, BaseAddress, &NewAccessProtection, TRUE);
@@ -1350,9 +1372,17 @@ HOOKDEF(NTSTATUS, WINAPI, NtProtectVirtualMemory,
 
 	if (NT_SUCCESS(ret) && BaseAddress && NtCurrentProcess() == ProcessHandle)
 	{
+		PTRACKEDREGION tr = (exec_trap_candidate && exec_trap.trap && g_config.unpacker) ? GetTrackedRegion(*BaseAddress) : NULL;
+		unsigned int prev_dump_count = tr ? tr->DumpCount : 0;
 		PVOID AllocationBase = GetAllocationBase(*BaseAddress);
-		if (g_config.unpacker)
+		if (g_config.unpacker) {
 			ProtectionHandler(*BaseAddress, NewAccessProtection, OldAccessProtection);
+			if (exec_trap_candidate && exec_trap.trap) {
+				tr = GetTrackedRegion(*BaseAddress);
+				if (tr && tr->DumpCount > prev_dump_count)
+					ExecTrapRecordProtectDump(*BaseAddress, *NumberOfBytesToProtect);
+			}
+		}
 	}
 
 	if (NewAccessProtection == PAGE_EXECUTE_READWRITE &&
@@ -1414,7 +1444,7 @@ HOOKDEF(BOOL, WINAPI, VirtualProtectEx,
 	}
 
 	exec_trap_call_t exec_trap;
-	BOOL exec_trap_candidate = g_config.exec_trap && NtCurrentProcess() == hProcess && lpAddress && dwSize && !OriginalNewProtect;
+	BOOL exec_trap_candidate = g_config.exec_trap && is_current_process_handle(hProcess) && lpAddress && dwSize && !OriginalNewProtect;
 
 	if (exec_trap_candidate)
 		exec_trap_pre(&exec_trap, &lpAddress, &flNewProtect, TRUE);
@@ -1442,10 +1472,18 @@ HOOKDEF(BOOL, WINAPI, VirtualProtectEx,
 	if (NT_SUCCESS(ret) && NtCurrentProcess() == hProcess)
 	{
 		char ModulePath[MAX_PATH];
+		PTRACKEDREGION tr = (ret && exec_trap_candidate && exec_trap.trap && g_config.unpacker) ? GetTrackedRegion(lpAddress) : NULL;
+		unsigned int prev_dump_count = tr ? tr->DumpCount : 0;
 		PVOID AllocationBase = GetAllocationBase(lpAddress);
 		BOOL MappedModule = GetMappedFileName(GetCurrentProcess(), AllocationBase, ModulePath, MAX_PATH);
-		if (g_config.unpacker)
+		if (g_config.unpacker) {
 			ProtectionHandler(lpAddress, flNewProtect, lpflOldProtect);
+			if (ret && exec_trap_candidate && exec_trap.trap) {
+				tr = GetTrackedRegion(lpAddress);
+				if (tr && tr->DumpCount > prev_dump_count)
+					ExecTrapRecordProtectDump(lpAddress, dwSize);
+			}
+		}
 	}
 
 	if (flNewProtect == PAGE_EXECUTE_READWRITE && NtCurrentProcess() == hProcess &&
@@ -1473,10 +1511,16 @@ HOOKDEF(NTSTATUS, WINAPI, NtFreeVirtualMemory,
 	if (g_config.unpacker && NtCurrentProcess() == ProcessHandle && RegionSize && *RegionSize == 0 && (FreeType & MEM_RELEASE))
 		FreeHandler(*BaseAddress);
 
-	PVOID exec_trap_base = NULL;
-	SIZE_T exec_trap_size = 0;
+	BOOL exec_trap_self = g_config.exec_trap && is_current_process_handle(ProcessHandle) && BaseAddress && RegionSize;
 
-	if (g_config.exec_trap && NtCurrentProcess() == ProcessHandle && BaseAddress && RegionSize) {
+	NTSTATUS ret = Old_NtFreeVirtualMemory(ProcessHandle, BaseAddress,
+		RegionSize, FreeType);
+
+	if (exec_trap_self && NT_SUCCESS(ret)) {
+		PVOID exec_trap_base = NULL;
+		SIZE_T exec_trap_size = 0;
+		lasterror_t lasterrors;
+		get_lasterrors(&lasterrors);
 		__try {
 			exec_trap_base = *BaseAddress;
 			exec_trap_size = *RegionSize;
@@ -1484,18 +1528,12 @@ HOOKDEF(NTSTATUS, WINAPI, NtFreeVirtualMemory,
 		__except(EXCEPTION_EXECUTE_HANDLER) {
 			exec_trap_base = NULL;
 		}
-	}
-
-	NTSTATUS ret = Old_NtFreeVirtualMemory(ProcessHandle, BaseAddress,
-		RegionSize, FreeType);
-
-	if (exec_trap_base && NT_SUCCESS(ret)) {
-		lasterror_t lasterrors;
-		get_lasterrors(&lasterrors);
-		if ((FreeType & MEM_RELEASE) || !exec_trap_size)
-			ExecTrapDisarmAllocation(exec_trap_base);
-		else
-			ExecTrapDisarmRange(exec_trap_base, exec_trap_size);
+		if (exec_trap_base) {
+			if (FreeType & MEM_RELEASE)
+				ExecTrapDisarmAllocation(exec_trap_base);
+			else if (exec_trap_size)
+				ExecTrapDisarmRange(exec_trap_base, exec_trap_size);
+		}
 		set_lasterrors(&lasterrors);
 	}
 

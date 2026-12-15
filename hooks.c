@@ -445,7 +445,9 @@ hook_t full_hooks[] = {
 	HOOK(user32, GetAsyncKeyState),
 	HOOK(ntdll, NtLoadDriver),
 	HOOK(ntdll, NtSetInformationProcess),
+#ifndef _WIN64
 	HOOK(kernel32, GetProcessDEPPolicy),
+#endif
 	//HOOK(ntdll, NtQueryInformationProcess),
 	HOOK(ntdll, RtlDecompressBuffer),
 	HOOK(ntdll, RtlCompressBuffer),
@@ -1051,7 +1053,9 @@ hook_t native_hooks[] = {
 	HOOK(ntdll, NtClose),
 	HOOK(ntdll, NtLoadDriver),
 	HOOK(ntdll, NtSetInformationProcess),
+#ifndef _WIN64
 	HOOK(kernel32, GetProcessDEPPolicy),
+#endif
 	//HOOK(ntdll, NtQueryInformationProcess),
 	HOOK(ntdll, RtlDecompressBuffer),
 	HOOK(ntdll, RtlCompressBuffer),
@@ -1490,7 +1494,9 @@ hook_t office_hooks[] = {
 	HOOK(user32, GetAsyncKeyState),
 	HOOK(ntdll, NtLoadDriver),
 	HOOK(ntdll, NtSetInformationProcess),
+#ifndef _WIN64
 	HOOK(kernel32, GetProcessDEPPolicy),
+#endif
 	//HOOK(ntdll, NtQueryInformationProcess),
 	HOOK(ntdll, RtlDecompressBuffer),
 	HOOK(ntdll, RtlCompressBuffer),
