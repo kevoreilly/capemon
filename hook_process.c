@@ -970,6 +970,17 @@ HOOKDEF(HMODULE, WINAPI, LoadLibraryExW,
 	return ret;
 }
 
+// Execute trap (see CAPE\Unpacker.c)
+extern ULONG ExecTrapStripProtect(ULONG Protect);
+extern BOOL ExecTrapWanted(PVOID Address, ULONG Protect, ULONG_PTR StackPointer, ULONG_PTR FramePointer);
+extern void ExecTrapArm(PVOID Base, SIZE_T Size, ULONG Requested, ULONG Applied, BOOL HashContent);
+extern void ExecTrapDisarmRange(PVOID Base, SIZE_T Size);
+extern void ExecTrapDisarmAllocation(PVOID AllocationBase);
+extern BOOL ExecTrapQuery(PVOID Address, PULONG Protect);
+extern BOOL ExecTrapExceptionHandler(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Context);
+extern void exec_trap_pre(exec_trap_call_t *call, PVOID *BaseAddress, PULONG Protect, BOOL query_old);
+extern void exec_trap_post(exec_trap_call_t *call, BOOL success, PVOID Base, SIZE_T Size, PULONG Protect, PULONG OldProtect, BOOL is_protect);
+
 HOOKDEF(NTSTATUS, WINAPI, NtAllocateVirtualMemory,
 	__in	 HANDLE ProcessHandle,
 	__inout  PVOID *BaseAddress,
@@ -978,7 +989,17 @@ HOOKDEF(NTSTATUS, WINAPI, NtAllocateVirtualMemory,
 	__in	 ULONG AllocationType,
 	__in	 ULONG Protect
 ) {
-	NTSTATUS ret = Old_NtAllocateVirtualMemory(ProcessHandle, BaseAddress, ZeroBits, RegionSize, AllocationType, Protect);
+	NTSTATUS ret;
+	exec_trap_call_t exec_trap;
+	BOOL exec_trap_candidate = g_config.exec_trap && NtCurrentProcess() == ProcessHandle && (AllocationType & MEM_COMMIT) && BaseAddress && RegionSize;
+
+	if (exec_trap_candidate)
+		exec_trap_pre(&exec_trap, BaseAddress, &Protect, FALSE);
+
+	ret = Old_NtAllocateVirtualMemory(ProcessHandle, BaseAddress, ZeroBits, RegionSize, AllocationType, Protect);
+
+	if (exec_trap_candidate)
+		exec_trap_post(&exec_trap, NT_SUCCESS(ret), NT_SUCCESS(ret) ? *BaseAddress : NULL, NT_SUCCESS(ret) ? *RegionSize : 0, &Protect, NULL, FALSE);
 
 	// Ignore heap manager and stack trace database calls
 	if (is_address_in_ntdll(hook_info()->return_address))
@@ -1007,7 +1028,17 @@ HOOKDEF(NTSTATUS, WINAPI, NtAllocateVirtualMemoryEx,
 	__inout  MEM_EXTENDED_PARAMETER *Parameters,
 	__in	 ULONG ParameterCount
 ) {
-	NTSTATUS ret = Old_NtAllocateVirtualMemoryEx(ProcessHandle, BaseAddress, RegionSize, AllocationType, PageProtection, Parameters, ParameterCount);
+	NTSTATUS ret;
+	exec_trap_call_t exec_trap;
+	BOOL exec_trap_candidate = g_config.exec_trap && NtCurrentProcess() == ProcessHandle && (AllocationType & MEM_COMMIT) && BaseAddress && RegionSize;
+
+	if (exec_trap_candidate)
+		exec_trap_pre(&exec_trap, BaseAddress, &PageProtection, FALSE);
+
+	ret = Old_NtAllocateVirtualMemoryEx(ProcessHandle, BaseAddress, RegionSize, AllocationType, PageProtection, Parameters, ParameterCount);
+
+	if (exec_trap_candidate)
+		exec_trap_post(&exec_trap, NT_SUCCESS(ret), NT_SUCCESS(ret) ? *BaseAddress : NULL, NT_SUCCESS(ret) ? *RegionSize : 0, &PageProtection, NULL, FALSE);
 
 	// Ignore heap manager and stack trace database calls
 	if (is_address_in_ntdll(hook_info()->return_address))
@@ -1291,7 +1322,16 @@ HOOKDEF(NTSTATUS, WINAPI, NtProtectVirtualMemory,
 		set_lasterrors(&lasterrors);
 	}
 
+	exec_trap_call_t exec_trap;
+	BOOL exec_trap_candidate = g_config.exec_trap && NtCurrentProcess() == ProcessHandle && BaseAddress && NumberOfBytesToProtect && !OriginalNewAccessProtection;
+
+	if (exec_trap_candidate)
+		exec_trap_pre(&exec_trap, BaseAddress, &NewAccessProtection, TRUE);
+
 	ret = Old_NtProtectVirtualMemory(ProcessHandle, BaseAddress, NumberOfBytesToProtect, NewAccessProtection, OldAccessProtection);
+
+	if (exec_trap_candidate)
+		exec_trap_post(&exec_trap, NT_SUCCESS(ret), NT_SUCCESS(ret) ? *BaseAddress : NULL, NT_SUCCESS(ret) ? *NumberOfBytesToProtect : 0, &NewAccessProtection, OldAccessProtection, TRUE);
 
 	memset(&meminfo, 0, sizeof(meminfo));
 	if (NT_SUCCESS(ret) && BaseAddress && OldAccessProtection && *OldAccessProtection == NewAccessProtection) {
@@ -1373,7 +1413,16 @@ HOOKDEF(BOOL, WINAPI, VirtualProtectEx,
 		set_lasterrors(&lasterrors);
 	}
 
+	exec_trap_call_t exec_trap;
+	BOOL exec_trap_candidate = g_config.exec_trap && NtCurrentProcess() == hProcess && lpAddress && dwSize && !OriginalNewProtect;
+
+	if (exec_trap_candidate)
+		exec_trap_pre(&exec_trap, &lpAddress, &flNewProtect, TRUE);
+
 	ret = Old_VirtualProtectEx(hProcess, lpAddress, dwSize, flNewProtect, lpflOldProtect);
+
+	if (exec_trap_candidate)
+		exec_trap_post(&exec_trap, ret, lpAddress, dwSize, &flNewProtect, lpflOldProtect, TRUE);
 
 	memset(&meminfo, 0, sizeof(meminfo));
 	if (ret && lpflOldProtect && *lpflOldProtect == flNewProtect) {
@@ -1424,8 +1473,31 @@ HOOKDEF(NTSTATUS, WINAPI, NtFreeVirtualMemory,
 	if (g_config.unpacker && NtCurrentProcess() == ProcessHandle && RegionSize && *RegionSize == 0 && (FreeType & MEM_RELEASE))
 		FreeHandler(*BaseAddress);
 
+	PVOID exec_trap_base = NULL;
+	SIZE_T exec_trap_size = 0;
+
+	if (g_config.exec_trap && NtCurrentProcess() == ProcessHandle && BaseAddress && RegionSize) {
+		__try {
+			exec_trap_base = *BaseAddress;
+			exec_trap_size = *RegionSize;
+		}
+		__except(EXCEPTION_EXECUTE_HANDLER) {
+			exec_trap_base = NULL;
+		}
+	}
+
 	NTSTATUS ret = Old_NtFreeVirtualMemory(ProcessHandle, BaseAddress,
 		RegionSize, FreeType);
+
+	if (exec_trap_base && NT_SUCCESS(ret)) {
+		lasterror_t lasterrors;
+		get_lasterrors(&lasterrors);
+		if ((FreeType & MEM_RELEASE) || !exec_trap_size)
+			ExecTrapDisarmAllocation(exec_trap_base);
+		else
+			ExecTrapDisarmRange(exec_trap_base, exec_trap_size);
+		set_lasterrors(&lasterrors);
+	}
 
 	LOQ_ntstatus("process", "pPPh", "ProcessHandle", ProcessHandle, "BaseAddress", BaseAddress,
 		"RegionSize", RegionSize, "FreeType", FreeType);
@@ -1539,6 +1611,12 @@ HOOKDEF_ALT(BOOL, WINAPI, RtlDispatchException,
 	struct _EXCEPTION_POINTERS ExceptionInfo;
 	ExceptionInfo.ExceptionRecord = ExceptionRecord;
 	ExceptionInfo.ContextRecord = Context;
+
+	// First execution of memory whose execute permission we withheld: the region
+	// has been dumped and made executable again, so retry the instruction
+	if (g_config.exec_trap && ExecTrapExceptionHandler(ExceptionRecord, Context))
+		return TRUE;
+
 	if (g_config.log_exceptions > 1 && ExceptionRecord && ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
 		mini_handler(&ExceptionInfo);
 

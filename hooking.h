@@ -354,3 +354,10 @@ typedef struct _com_hook_t {
 	REFCLSID		rclsid;
 	REFIID			riid;
 } com_hook_t;
+
+typedef struct _exec_trap_call_t {
+	BOOL trap;
+	ULONG requested;
+	BOOL old_valid;
+	ULONG old;
+} exec_trap_call_t;

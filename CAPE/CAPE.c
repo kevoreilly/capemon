@@ -159,6 +159,7 @@ extern SIZE_T GetPESize(PVOID Buffer);
 extern PVOID GetReturnAddress(hook_info_t *hookinfo);
 extern PVOID CallingModule;
 extern void UnpackerInit();
+extern void ExecTrapInit(void);
 extern BOOL SetInitialBreakpoints(PVOID ImageBase);
 extern BOOL BreakpointsSet, TraceRunning;
 extern lookup_t g_dotnet_jit;
@@ -3826,6 +3827,9 @@ void CAPE_post_init()
 
 	if (g_config.unpacker)
 		UnpackerInit();
+
+	if (g_config.exec_trap)
+		ExecTrapInit();
 
 #ifndef _WIN64
 	if (g_config.wowmon)

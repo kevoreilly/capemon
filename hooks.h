@@ -1548,6 +1548,12 @@ HOOKDEF(NTSTATUS, WINAPI, NtSetInformationProcess,
 	__in ULONG ProcessInformationLength
 );
 
+HOOKDEF(BOOL, WINAPI, GetProcessDEPPolicy,
+	__in  HANDLE hProcess,
+	__out LPDWORD lpFlags,
+	__out PBOOL lpPermanent
+);
+
 HOOKDEF(NTSTATUS, WINAPI, NtQueryInformationProcess,
 	IN HANDLE ProcessHandle,
 	IN PROCESSINFOCLASS ProcessInformationClass,
