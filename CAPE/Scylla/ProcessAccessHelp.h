@@ -5,10 +5,17 @@
 #include <vector>
 
 /************************************************************************/
-/* distorm															  */
+/* Zydis                                                                */
 /************************************************************************/
-#include <distorm.h>
-#include <mnemonics.h>
+#include <disasm.h>
+
+struct ScyllaInsn {
+	DWORD_PTR addr;
+	const BYTE * bytes;
+	ZydisDecodedInstruction insn;
+	ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT_VISIBLE];
+	bool valid;
+};
 
 // The number of the array of instructions the decoder function will use to return the disassembled instructions.
 // Play with this value for performance...
@@ -100,17 +107,16 @@ public:
 
 
 	//for decomposer
-	static _DInst decomposerResult[MAX_INSTRUCTIONS];
+	static ScyllaInsn decomposerResult[MAX_INSTRUCTIONS];
 	static unsigned int decomposerInstructionsCount;
-	static _CodeInfo decomposerCi;
 
-	//distorm :: Decoded instruction information.
-	static _DecodedInst decodedInstructions[MAX_INSTRUCTIONS];
+	//Zydis :: Decoded instruction information.
+	static DISASM_INST decodedInstructions[MAX_INSTRUCTIONS];
 	static unsigned int decodedInstructionsCount;
 #ifdef _WIN64
-	static const _DecodeType dt = Decode64Bits;
+	static const int is64 = 1;
 #else
-	static const _DecodeType dt = Decode32Bits;
+	static const int is64 = 0;
 #endif
 
 	/*
@@ -176,7 +182,7 @@ public:
 	 */
 	static bool disassembleMemory(BYTE * dataBuffer, SIZE_T bufferSize, DWORD_PTR startOffset);
 
-	static bool decomposeMemory(BYTE * dataBuffer, SIZE_T bufferSize, DWORD_PTR startAddress);
+	static bool decomposeMemory(BYTE * dataBuffer, SIZE_T bufferSize, DWORD_PTR startAddress, SIZE_T * bytesConsumed = NULL);
 
 	/*
 	 * Search for pattern

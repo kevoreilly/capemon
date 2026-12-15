@@ -20,7 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <stdio.h>
 #include <stddef.h>
 #include "ntapi.h"
-#include <distorm.h>
+#include <disasm.h>
 #include "hooking.h"
 #include "ignore.h"
 #include "unhook.h"
@@ -39,45 +39,14 @@ PVOID LdrpMrdataLock;
 // length disassembler engine
 int lde(void *addr)
 {
-	// the length of an instruction is 16 bytes max, but there can also be
-	// 16 instructions of length one, so.. we support "decomposing" 16
-	// instructions at once, max
-	unsigned int used_instruction_count; _DInst instructions[16];
-	_CodeInfo code_info = { 0, 0, addr, 16, Decode64Bits };
-	_DecodeResult ret = distorm_decompose(&code_info, instructions, 16,
-		&used_instruction_count);
-
-	return ret == DECRES_SUCCESS ? instructions[0].size : 0;
+	ZydisDecodedInstruction insn;
+	return (int)disasm_decode_insn(addr, 15, 1, &insn, NULL);
 }
 
 // instruction disassembler engine
-int ide(_DecodedInst* instruction, void *addr)
+int ide(DISASM_INST* instruction, void *addr)
 {
-	unsigned int used_instruction_count; _DecodedInst instructions[16];
-	_DecodeResult ret = distorm_decode(0, addr, 16, Decode64Bits, instructions, 1, &used_instruction_count);
-	if (ret)
-		*instruction = instructions[0];
-
-	return ret;
-}
-
-static _DInst *get_insn(void *addr)
-{
-	unsigned int used_instruction_count; _DInst instructions[16];
-	_CodeInfo code_info = { 0, 0, addr, 16, Decode64Bits };
-	_DecodeResult ret = distorm_decompose(&code_info, instructions, 16,
-		&used_instruction_count);
-	if (ret == DECRES_SUCCESS) {
-		_DInst *insn = malloc(sizeof(_DInst));
-		memcpy(insn, &instructions[0], sizeof(_DInst));
-		return insn;
-	}
-	return NULL;
-}
-
-static void put_insn(_DInst *insn)
-{
-	free(insn);
+	return disasm_decode_text(0, addr, 15, 1, instruction);
 }
 
 static unsigned char *emit_indirect_jmp(unsigned char *buf, ULONG_PTR addr)
@@ -173,20 +142,22 @@ static int addr_is_in_range(ULONG_PTR addr, const unsigned char *buf, DWORD size
 	return 0;
 }
 
-static void retarget_relative_displacement(unsigned char **tramp, unsigned char **addr, _DInst *insn)
+static void retarget_relative_displacement(unsigned char **tramp, unsigned char **addr,
+	const ZydisDecodedInstruction *insn, const ZydisDecodedOperand *ops)
 {
-	unsigned short length = insn->size;
+	unsigned short length = insn->length;
 	unsigned char *newtramp = *tramp;
 	unsigned char *newaddr = *addr;
-
-	unsigned char offset = (unsigned char)(length - insn->imm_encoded_size - sizeof(int));
+	int rip_rel = disasm_is_rip_relative(insn, ops);
+	unsigned char offset = rip_rel ? insn->raw.disp.offset : insn->raw.imm[0].offset;
+	unsigned char trailing = (unsigned char)(length - offset - sizeof(int));
 	ULONG_PTR target = (ULONG_PTR)(newaddr + length + *(int *)(newaddr + offset));
 	int64_t rel = (int64_t)(target - (ULONG_PTR)(newtramp + length));
 
 	if (rel >= INT_MIN && rel <= INT_MAX) {
 		while (length-- != 0)
 			*newtramp++ = *newaddr++;
-		*(int *)(newtramp - insn->imm_encoded_size - sizeof(int)) = (int)rel;
+		*(int *)(newtramp - trailing - sizeof(int)) = (int)rel;
 	}
 	else {
 		// mov r11, far target
@@ -202,7 +173,7 @@ static void retarget_relative_displacement(unsigned char **tramp, unsigned char 
 			*((WORD*)newtramp)++ = 0xFF41;
 			*newtramp++ = 0xE3;
 		}
-		else if (insn->flags & FLAG_RIP_RELATIVE) {
+		else if (rip_rel) {
 			// rewrite instruction to use rll
 			if ((*newaddr & 0xF0) == 0x40)
 				// modify REX prefix to use r11
@@ -235,7 +206,8 @@ static int hook_create_trampoline(unsigned char *addr, int len,
 	const unsigned char *origaddr = addr;
 	unsigned char insnidx = 0;
 	int stoleninstrlen = 0;
-	_DInst *insn;
+	ZydisDecodedInstruction insn;
+	ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT_VISIBLE];
 
 	memset(&addrmap, 0, sizeof(addrmap));
 
@@ -244,10 +216,9 @@ static int hook_create_trampoline(unsigned char *addr, int len,
 	while (len > 0) {
 		int length;
 
-		insn = get_insn(addr);
-		if (insn == NULL)
+		length = (int)disasm_decode_insn(addr, 15, 1, &insn, ops);
+		if (length == 0)
 			goto error;
-		length = insn->size;
 
 		// how many bytes left?
 		len -= length;
@@ -264,9 +235,10 @@ static int hook_create_trampoline(unsigned char *addr, int len,
 		// addresses, otherwise we can simply copy the instruction to our
 		// trampoline
 
-		if (addr[0] == 0xe8 || addr[0] == 0xe9 || (addr[0] == 0x0f && addr[1] >= 0x80 && addr[1] < 0x90) || (insn->flags & FLAG_RIP_RELATIVE)) {
-			retarget_relative_displacement(&tramp, &addr, insn);
-			if (addr[0] == 0xe9 && len > 0)
+		if (addr[0] == 0xe8 || addr[0] == 0xe9 || (addr[0] == 0x0f && addr[1] >= 0x80 && addr[1] < 0x90) || disasm_is_rip_relative(&insn, ops)) {
+			unsigned char first_byte = addr[0];
+			retarget_relative_displacement(&tramp, &addr, &insn, ops);
+			if (first_byte == 0xe9 && len > 0)
 				goto error;
 		}
 		else if (addr[0] == 0xeb) {
@@ -295,7 +267,6 @@ static int hook_create_trampoline(unsigned char *addr, int len,
 				*tramp++ = *addr++;
 			}
 		}
-		put_insn(insn);
 	}
 
 	// append a jump from the trampoline to the original function
@@ -306,8 +277,6 @@ static int hook_create_trampoline(unsigned char *addr, int len,
 	// return the length of this trampoline
 	return (int)(tramp - base);
 error:
-	if (insn)
-		put_insn(insn);
 	return 0;
 }
 

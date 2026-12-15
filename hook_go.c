@@ -905,28 +905,34 @@ static PBYTE GoFindHookSite(PBYTE funcAddr, DWORD maxFuncSize, PBYTE* pCodeLimit
     PBYTE funcEnd = funcAddr + (maxFuncSize > 0 ? maxFuncSize : 64);
     *pCodeLimit = funcEnd;
 
-    _DInst insns[12];
-    unsigned int count = 0;
-    _CodeInfo codeInfo;
-    codeInfo.codeOffset = (_OffsetType)(ULONG_PTR)funcAddr;
-    codeInfo.code = funcAddr;
-    codeInfo.codeLen = (int)scanLen;
+    typedef struct {
+        PBYTE addr;
+        BYTE size;
+    } GO_DECODED_INSN;
+    GO_DECODED_INSN insns[12];
 #ifdef _WIN64
-    codeInfo.dt = Decode64Bits;
+    const ZydisDecoder *decoder = disasm_get_decoder(1, 1);
 #else
-    codeInfo.dt = Decode32Bits;
+    const ZydisDecoder *decoder = disasm_get_decoder(0, 1);
 #endif
-    codeInfo.features = DF_NONE;
-
-    if (distorm_decompose(&codeInfo, insns, 12, &count) == DECRES_INPUTERR || count < 2)
+    unsigned int count = 0;
+    DWORD off = 0;
+    while (off < scanLen && count < 12) {
+        ZydisDecodedInstruction di;
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(decoder, NULL, funcAddr + off, scanLen - off, &di)) ||
+            di.length == 0)
+            break;
+        insns[count].addr = funcAddr + off;
+        insns[count].size = di.length;
+        off += di.length;
+        count++;
+    }
+    if (count < 2)
         return funcAddr;
 
     BOOL sawStackGuard = FALSE;
     for (unsigned int i = 0; i < count && i < 5 && (i + 1) < count; i++) {
-        if (insns[i].flags == FLAG_NOT_DECODABLE || insns[i + 1].flags == FLAG_NOT_DECODABLE)
-            break;
-
-        PBYTE b = (PBYTE)(ULONG_PTR)insns[i].addr;
+        PBYTE b = insns[i].addr;
         BYTE sz = insns[i].size;
 
         // Check for CMP reg, [reg + disp8] where disp8 == 0x10 (x64 g.stackguard0) or 0x08 (x86 g.stackguard0)
@@ -943,7 +949,7 @@ static PBYTE GoFindHookSite(PBYTE funcAddr, DWORD maxFuncSize, PBYTE* pCodeLimit
 #endif
         if (isStackGuardCmp) {
             sawStackGuard = TRUE;
-            PBYTE jb = (PBYTE)(ULONG_PTR)insns[i + 1].addr;
+            PBYTE jb = insns[i + 1].addr;
             BYTE jsz = insns[i + 1].size;
             PBYTE jbeEnd = jb + jsz;
             PBYTE jbeTarget = NULL;
@@ -1076,44 +1082,40 @@ static BOOL GoSetInlineHook(GO_HOOK_ENTRY* hookEntry, DWORD maxFuncSize) {
     if (availBytes > 32)
         availBytes = 32;
 
-    _DInst insns[16];
-    unsigned int count = 0;
-    _CodeInfo codeInfo;
-    codeInfo.codeOffset = (_OffsetType)(ULONG_PTR)hookSite;
-    codeInfo.code = hookSite;
-    codeInfo.codeLen = (int)availBytes;
+    typedef struct {
+        PBYTE addr;
+        ZydisDecodedInstruction insn;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT_VISIBLE];
+    } GO_FULL_INSN;
+    GO_FULL_INSN insns[6];
 #ifdef _WIN64
-    codeInfo.dt = Decode64Bits;
+    const ZydisDecoder *decoder = disasm_get_decoder(1, 0);
 #else
-    codeInfo.dt = Decode32Bits;
+    const ZydisDecoder *decoder = disasm_get_decoder(0, 0);
 #endif
-    codeInfo.features = DF_NONE;
-
-    if (distorm_decompose(&codeInfo, insns, 16, &count) == DECRES_INPUTERR || count == 0)
-        return FALSE;
-
     DWORD stolenLen = 0;
     unsigned int nStolen = 0;
-    for (unsigned int i = 0; i < count && stolenLen < 5; i++) {
-        _DInst* ci = &insns[i];
-        if (ci->flags == FLAG_NOT_DECODABLE || ci->size == 0)
+    while (stolenLen < 5 && nStolen < 6 && stolenLen < availBytes) {
+        GO_FULL_INSN* ci = &insns[nStolen];
+        if (!disasm_decode_visible(decoder, hookSite + stolenLen, availBytes - stolenLen,
+            &ci->insn, ci->ops))
             return FALSE;
+        ci->addr = hookSite + stolenLen;
 
-        PBYTE insnAddr = (PBYTE)(ULONG_PTR)ci->addr;
-        BYTE fc = META_GET_FC(ci->meta);
+        PBYTE insnAddr = ci->addr;
         // Reject flow-control instructions (CALL, RET, SYSCALL/SYSENTER, INT/UD2, LOOP/JRCXZ, indirect or prefixed
         // branches) except the exact unprefixed near/short JMP and Jcc encodings relocated below.
-        if (fc != FC_NONE && fc != FC_CMOV) {
+        if (disasm_is_flow_control(&ci->insn)) {
             BOOL relocatableBranch =
-                (ci->size == 5 && insnAddr[0] == 0xE9) ||
-                (ci->size == 6 && insnAddr[0] == 0x0F && (insnAddr[1] & 0xF0) == 0x80) ||
-                (ci->size == 2 && insnAddr[0] == 0xEB) ||
-                (ci->size == 2 && (insnAddr[0] & 0xF0) == 0x70);
+                (ci->insn.length == 5 && insnAddr[0] == 0xE9) ||
+                (ci->insn.length == 6 && insnAddr[0] == 0x0F && (insnAddr[1] & 0xF0) == 0x80) ||
+                (ci->insn.length == 2 && insnAddr[0] == 0xEB) ||
+                (ci->insn.length == 2 && (insnAddr[0] & 0xF0) == 0x70);
             if (!relocatableBranch)
                 return FALSE;
         }
 
-        stolenLen += ci->size;
+        stolenLen += ci->insn.length;
         nStolen++;
     }
 
@@ -1127,31 +1129,27 @@ static BOOL GoSetInlineHook(GO_HOOK_ENTRY* hookEntry, DWORD maxFuncSize) {
     //  - the finished stub must fit pre_tramp (fixed part + relocated instructions + 5-byte back-jump).
     DWORD relocatedLen = 0;
     for (unsigned int i = 0; i < nStolen; i++) {
-        _DInst* ci = &insns[i];
-        PBYTE insnAddr = (PBYTE)(ULONG_PTR)ci->addr;
+        GO_FULL_INSN* ci = &insns[i];
+        PBYTE insnAddr = ci->addr;
         PBYTE target = NULL;
-        DWORD outSize = ci->size;
-        if (ci->size == 5 && insnAddr[0] == 0xE9) {
+        DWORD outSize = ci->insn.length;
+        if (ci->insn.length == 5 && insnAddr[0] == 0xE9) {
             target = insnAddr + 5 + *(int32_t*)(insnAddr + 1);
-        } else if (ci->size == 6 && insnAddr[0] == 0x0F && (insnAddr[1] & 0xF0) == 0x80) {
+        } else if (ci->insn.length == 6 && insnAddr[0] == 0x0F && (insnAddr[1] & 0xF0) == 0x80) {
             target = insnAddr + 6 + *(int32_t*)(insnAddr + 2);
-        } else if (ci->size == 2 && insnAddr[0] == 0xEB) {
+        } else if (ci->insn.length == 2 && insnAddr[0] == 0xEB) {
             target = insnAddr + 2 + *(int8_t*)(insnAddr + 1);
             outSize = 5;
-        } else if (ci->size == 2 && (insnAddr[0] & 0xF0) == 0x70) {
+        } else if (ci->insn.length == 2 && (insnAddr[0] & 0xF0) == 0x70) {
             target = insnAddr + 2 + *(int8_t*)(insnAddr + 1);
             outSize = 6;
         }
 #ifdef _WIN64
-        else if (ci->flags & FLAG_RIP_RELATIVE) {
-            BYTE immBytes = 0;
-            for (int k = 0; k < OPERANDS_NO; k++) {
-                if (ci->ops[k].type == O_IMM || ci->ops[k].type == O_IMM1 || ci->ops[k].type == O_IMM2)
-                    immBytes += (BYTE)(ci->ops[k].size / 8);
-            }
-            if (ci->size < (BYTE)(4 + immBytes))
+        else if (disasm_is_rip_relative(&ci->insn, ci->ops)) {
+            if (ci->insn.raw.disp.size != 32 ||
+                (DWORD)ci->insn.raw.disp.offset + 4 > ci->insn.length)
                 return FALSE;
-            target = insnAddr + ci->size + *(int32_t*)(insnAddr + ci->size - 4 - immBytes);
+            target = insnAddr + ci->insn.length + *(int32_t*)(insnAddr + ci->insn.raw.disp.offset);
         }
 #endif
         if (target) {
@@ -1217,11 +1215,11 @@ static BOOL GoSetInlineHook(GO_HOOK_ENTRY* hookEntry, DWORD maxFuncSize) {
 
     // Relocate the stolen instructions into stub + p
     for (unsigned int i = 0; i < nStolen; i++) {
-        _DInst* ci = &insns[i];
-        PBYTE insnAddr = (PBYTE)(ULONG_PTR)ci->addr;
+        GO_FULL_INSN* ci = &insns[i];
+        PBYTE insnAddr = ci->addr;
         PBYTE dstInsn = stub + p;
 
-        if (ci->size == 5 && insnAddr[0] == 0xE9) {
+        if (ci->insn.length == 5 && insnAddr[0] == 0xE9) {
             PBYTE target = insnAddr + 5 + *(int32_t*)(insnAddr + 1);
             INT64 rel = (INT64)(target - (dstInsn + 5));
             if (rel < INT32_MIN || rel > INT32_MAX)
@@ -1229,7 +1227,7 @@ static BOOL GoSetInlineHook(GO_HOOK_ENTRY* hookEntry, DWORD maxFuncSize) {
             dstInsn[0] = 0xE9;
             *(int32_t*)(dstInsn + 1) = (int32_t)rel;
             p += 5;
-        } else if (ci->size == 6 && insnAddr[0] == 0x0F && (insnAddr[1] & 0xF0) == 0x80) {
+        } else if (ci->insn.length == 6 && insnAddr[0] == 0x0F && (insnAddr[1] & 0xF0) == 0x80) {
             PBYTE target = insnAddr + 6 + *(int32_t*)(insnAddr + 2);
             INT64 rel = (INT64)(target - (dstInsn + 6));
             if (rel < INT32_MIN || rel > INT32_MAX)
@@ -1238,7 +1236,7 @@ static BOOL GoSetInlineHook(GO_HOOK_ENTRY* hookEntry, DWORD maxFuncSize) {
             dstInsn[1] = insnAddr[1];
             *(int32_t*)(dstInsn + 2) = (int32_t)rel;
             p += 6;
-        } else if (ci->size == 2 && insnAddr[0] == 0xEB) {
+        } else if (ci->insn.length == 2 && insnAddr[0] == 0xEB) {
             PBYTE target = insnAddr + 2 + *(int8_t*)(insnAddr + 1);
             INT64 rel = (INT64)(target - (dstInsn + 5));
             if (rel < INT32_MIN || rel > INT32_MAX)
@@ -1246,7 +1244,7 @@ static BOOL GoSetInlineHook(GO_HOOK_ENTRY* hookEntry, DWORD maxFuncSize) {
             dstInsn[0] = 0xE9;
             *(int32_t*)(dstInsn + 1) = (int32_t)rel;
             p += 5;
-        } else if (ci->size == 2 && (insnAddr[0] & 0xF0) == 0x70) {
+        } else if (ci->insn.length == 2 && (insnAddr[0] & 0xF0) == 0x70) {
             PBYTE target = insnAddr + 2 + *(int8_t*)(insnAddr + 1);
             INT64 rel = (INT64)(target - (dstInsn + 6));
             if (rel < INT32_MIN || rel > INT32_MAX)
@@ -1256,26 +1254,21 @@ static BOOL GoSetInlineHook(GO_HOOK_ENTRY* hookEntry, DWORD maxFuncSize) {
             *(int32_t*)(dstInsn + 2) = (int32_t)rel;
             p += 6;
         } else {
-            memcpy(dstInsn, insnAddr, ci->size);
+            memcpy(dstInsn, insnAddr, ci->insn.length);
 #ifdef _WIN64
-            if (ci->flags & FLAG_RIP_RELATIVE) {
-                BYTE immBytes = 0;
-                for (int k = 0; k < OPERANDS_NO; k++) {
-                    if (ci->ops[k].type == O_IMM || ci->ops[k].type == O_IMM1 || ci->ops[k].type == O_IMM2)
-                        immBytes += (BYTE)(ci->ops[k].size / 8);
-                }
-                if (ci->size < (BYTE)(4 + immBytes))
+            if (disasm_is_rip_relative(&ci->insn, ci->ops)) {
+                BYTE dispOff = ci->insn.raw.disp.offset;
+                if (ci->insn.raw.disp.size != 32 || (DWORD)dispOff + 4 > ci->insn.length)
                     return FALSE;
-                BYTE dispOff = (BYTE)(ci->size - 4 - immBytes);
                 int32_t origDisp = *(int32_t*)(insnAddr + dispOff);
-                PBYTE target = insnAddr + ci->size + origDisp;
-                INT64 newDisp = (INT64)(target - (dstInsn + ci->size));
+                PBYTE target = insnAddr + ci->insn.length + origDisp;
+                INT64 newDisp = (INT64)(target - (dstInsn + ci->insn.length));
                 if (newDisp < INT32_MIN || newDisp > INT32_MAX)
                     return FALSE;
                 *(int32_t*)(dstInsn + dispOff) = (int32_t)newDisp;
             }
 #endif
-            p += ci->size;
+            p += ci->insn.length;
         }
     }
 

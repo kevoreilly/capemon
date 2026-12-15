@@ -63,7 +63,7 @@ bool IATSearch::findIATAdvanced( DWORD_PTR startAddress, DWORD_PTR* addressIAT, 
 		findIATPointers(iatPointers);
 
 		next = (DWORD_PTR)(decomposerResult[decomposerInstructionsCount - 1].addr - baseAddress);
-		next += decomposerResult[decomposerInstructionsCount - 1].size;
+		next += decomposerResult[decomposerInstructionsCount - 1].insn.length;
 		// Advance ptr and recalc offset.
 		tempBuf += next;
 
@@ -149,24 +149,28 @@ DWORD_PTR IATSearch::findAPIAddressInIAT(DWORD_PTR startAddress)
 DWORD_PTR IATSearch::findNextFunctionAddress()
 {
 #ifdef DEBUG_COMMENTS
-	_DecodedInst inst;
+	DISASM_INST inst;
 #endif
 	for (unsigned int i = 0; i < decomposerInstructionsCount; i++)
 	{
-
-		if (decomposerResult[i].flags != FLAG_NOT_DECODABLE)
+		ScyllaInsn & di = decomposerResult[i];
+		if (di.valid)
 		{
-			if (META_GET_FC(decomposerResult[i].meta) == FC_CALL || META_GET_FC(decomposerResult[i].meta) == FC_UNC_BRANCH)
+			if (di.insn.meta.category == ZYDIS_CATEGORY_CALL || di.insn.meta.category == ZYDIS_CATEGORY_UNCOND_BR)
 			{
-				if (decomposerResult[i].size >= 5)
+				if (di.insn.length >= 5)
 				{
-					if (decomposerResult[i].ops[0].type == O_PC)
+					if (di.insn.operand_count_visible > 0 && di.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && di.ops[0].imm.is_relative)
 					{
+						ZyanU64 target = 0;
+						if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&di.insn, &di.ops[0], di.addr, &target)))
+						{
 #ifdef DEBUG_COMMENTS
-						distorm_format(&decomposerCi, &decomposerResult[i], &inst);
-						DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, decomposerResult[i].ops[0].type, decomposerResult[i].size, INSTRUCTION_GET_TARGET(&decomposerResult[i]));
+							disasm_format_insn(di.addr, di.bytes, &di.insn, di.ops, is64, &inst);
+							DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, di.ops[0].type, di.insn.length, (DWORD_PTR)target);
 #endif
-						return (DWORD_PTR)INSTRUCTION_GET_TARGET(&decomposerResult[i]);
+							return (DWORD_PTR)target;
+						}
 					}
 				}
 			}
@@ -179,34 +183,42 @@ DWORD_PTR IATSearch::findNextFunctionAddress()
 DWORD_PTR IATSearch::findIATPointer()
 {
 #ifdef DEBUG_COMMENTS
-	_DecodedInst inst;
+	DISASM_INST inst;
 #endif
 	for (unsigned int i = 0; i < decomposerInstructionsCount; i++)
 	{
-		if (decomposerResult[i].flags != FLAG_NOT_DECODABLE)
+		ScyllaInsn & di = decomposerResult[i];
+		if (di.valid)
 		{
-			if (META_GET_FC(decomposerResult[i].meta) == FC_CALL || META_GET_FC(decomposerResult[i].meta) == FC_UNC_BRANCH)
+			if (di.insn.meta.category == ZYDIS_CATEGORY_CALL || di.insn.meta.category == ZYDIS_CATEGORY_UNCOND_BR)
 			{
-				if (decomposerResult[i].size >= 5)
+				if (di.insn.length >= 5 && di.insn.operand_count_visible > 0)
 				{
 #ifdef _WIN64
-					if (decomposerResult[i].flags & FLAG_RIP_RELATIVE)
+					if (di.ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY && di.ops[0].mem.base == ZYDIS_REGISTER_RIP)
 					{
+						ZyanU64 target = 0;
+						if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&di.insn, &di.ops[0], di.addr, &target)))
+						{
 #ifdef DEBUG_COMMENTS
-						distorm_format(&decomposerCi, &decomposerResult[i], &inst);
-						DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, decomposerResult[i].ops[0].type, decomposerResult[i].size, INSTRUCTION_GET_RIP_TARGET(&decomposerResult[i]));
+							disasm_format_insn(di.addr, di.bytes, &di.insn, di.ops, is64, &inst);
+							DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, di.ops[0].type, di.insn.length, (DWORD_PTR)target);
 #endif
-						return INSTRUCTION_GET_RIP_TARGET(&decomposerResult[i]);
+							return (DWORD_PTR)target;
+						}
 					}
 #else
-					if (decomposerResult[i].ops[0].type == O_DISP)
+					if (di.ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+						di.ops[0].mem.base == ZYDIS_REGISTER_NONE &&
+						di.ops[0].mem.index == ZYDIS_REGISTER_NONE &&
+						di.ops[0].mem.disp.has_displacement)
 					{
 						//jmp dword ptr || call dword ptr
 #ifdef DEBUG_COMMENTS
-						distorm_format(&decomposerCi, &decomposerResult[i], &inst);
-						DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, decomposerResult[i].ops[0].type, decomposerResult[i].size, decomposerResult[i].disp);
+						disasm_format_insn(di.addr, di.bytes, &di.insn, di.ops, is64, &inst);
+						DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, di.ops[0].type, di.insn.length, (DWORD_PTR)di.ops[0].mem.disp.value);
 #endif
-						return (DWORD_PTR)decomposerResult[i].disp;
+						return (DWORD_PTR)di.ops[0].mem.disp.value;
 					}
 #endif
 				}
@@ -361,34 +373,42 @@ DWORD IATSearch::findIATSize(DWORD_PTR baseAddress, DWORD_PTR iatAddress, BYTE *
 void IATSearch::findIATPointers(std::set<DWORD_PTR> & iatPointers)
 {
 #ifdef DEBUG_COMMENTS
-	_DecodedInst inst;
+	DISASM_INST inst;
 #endif
 	for (unsigned int i = 0; i < decomposerInstructionsCount; i++)
 	{
-		if (decomposerResult[i].flags != FLAG_NOT_DECODABLE)
+		ScyllaInsn & di = decomposerResult[i];
+		if (di.valid)
 		{
-			if (META_GET_FC(decomposerResult[i].meta) == FC_CALL || META_GET_FC(decomposerResult[i].meta) == FC_UNC_BRANCH)
+			if (di.insn.meta.category == ZYDIS_CATEGORY_CALL || di.insn.meta.category == ZYDIS_CATEGORY_UNCOND_BR)
 			{
-				if (decomposerResult[i].size >= 5)
+				if (di.insn.length >= 5 && di.insn.operand_count_visible > 0)
 				{
 #ifdef _WIN64
-					if (decomposerResult[i].flags & FLAG_RIP_RELATIVE)
+					if (di.ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY && di.ops[0].mem.base == ZYDIS_REGISTER_RIP)
 					{
+						ZyanU64 target = 0;
+						if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&di.insn, &di.ops[0], di.addr, &target)))
+						{
 #ifdef DEBUG_COMMENTS
-						distorm_format(&decomposerCi, &decomposerResult[i], &inst);
-						DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, decomposerResult[i].ops[0].type, decomposerResult[i].size, INSTRUCTION_GET_RIP_TARGET(&decomposerResult[i]));
+							disasm_format_insn(di.addr, di.bytes, &di.insn, di.ops, is64, &inst);
+							DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, di.ops[0].type, di.insn.length, (DWORD_PTR)target);
 #endif
-						iatPointers.insert(INSTRUCTION_GET_RIP_TARGET(&decomposerResult[i]));
+							iatPointers.insert((DWORD_PTR)target);
+						}
 					}
 #else
-					if (decomposerResult[i].ops[0].type == O_DISP)
+					if (di.ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+						di.ops[0].mem.base == ZYDIS_REGISTER_NONE &&
+						di.ops[0].mem.index == ZYDIS_REGISTER_NONE &&
+						di.ops[0].mem.disp.has_displacement)
 					{
 						//jmp dword ptr || call dword ptr
 #ifdef DEBUG_COMMENTS
-						distorm_format(&decomposerCi, &decomposerResult[i], &inst);
-						DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, decomposerResult[i].ops[0].type, decomposerResult[i].size, decomposerResult[i].disp);
+						disasm_format_insn(di.addr, di.bytes, &di.insn, di.ops, is64, &inst);
+						DebugOutput("%s %s %d %d - target address: " PRINTF_DWORD_PTR_FULL, inst.mnemonic.p, inst.operands.p, di.ops[0].type, di.insn.length, (DWORD_PTR)di.ops[0].mem.disp.value);
 #endif
-						iatPointers.insert((DWORD_PTR)decomposerResult[i].disp);
+						iatPointers.insert((DWORD_PTR)di.ops[0].mem.disp.value);
 					}
 #endif
 				}

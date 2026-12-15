@@ -2259,31 +2259,20 @@ PWCHAR get_dll_basename(PWCHAR ModulePath)
 
 void disassemble(PVOID address, char* buffer, size_t bufferSize)
 {
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
-	unsigned int DecodedInstructionsCount = 0;
-
-#ifdef _WIN64
-	DecodeType = Decode64Bits;
-#else
-	DecodeType = Decode32Bits;
-#endif
+	DISASM_INST DecodedInstruction;
 
 	if (!address || !IsAddressAccessible(address))
 		return;
 
-	Result = distorm_decode(Offset, (const unsigned char*)address, 0x10, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
-
-	if (!DecodedInstruction.size)
-		return;
-
 #ifdef _WIN64
-	snprintf(buffer, bufferSize, "%-24s %-6s%-4s%-30s", (char*)_strupr(DecodedInstruction.instructionHex.p), DecodedInstruction.mnemonic.p, DecodedInstruction.operands.length != 0 ? " " : "", DecodedInstruction.operands.p);
+	if (!disasm_decode_text(0, address, 0x10, 1, &DecodedInstruction) || !DecodedInstruction.size)
+		return;
 #else
-	snprintf(buffer, bufferSize, "%-24s %-6s%-4s%-30s", (char*)_strupr(DecodedInstruction.instructionHex.p), DecodedInstruction.mnemonic.p, DecodedInstruction.operands.length != 0 ? " " : "", DecodedInstruction.operands.p);
+	if (!disasm_decode_text(0, address, 0x10, 0, &DecodedInstruction) || !DecodedInstruction.size)
+		return;
 #endif
+
+	snprintf(buffer, bufferSize, "%-24s %-6s%-4s%-30s", (char*)_strupr(DecodedInstruction.instructionHex.p), DecodedInstruction.mnemonic.p, DecodedInstruction.operands.length != 0 ? " " : "", DecodedInstruction.operands.p);
 }
 
 ULONG_PTR get_olescript_parsescripttext_addr(HMODULE mod)

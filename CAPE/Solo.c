@@ -17,7 +17,7 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 */
 //#define DEBUG_COMMENTS
 #include <stdio.h>
-#include <distorm.h>
+#include <disasm.h>
 #include "..\hooking.h"
 #include <tlhelp32.h>
 #include "..\misc.h"
@@ -757,17 +757,14 @@ const char* HandleStepOver(struct _EXCEPTION_POINTERS* ExceptionInfo, const char
 #else
 	cip = (PVOID)ExceptionInfo->ContextRecord->Eip;
 #endif
-	_DecodedInst inst;
-	unsigned int count = 0;
+	int insn_size = lde(cip);
 
-	_DecodeResult res = distorm_decode(0, (const unsigned char*)cip, 32, sizeof(void*) == 8 ? Decode64Bits : Decode32Bits, &inst, 1, &count);
-
-	if (inst.size == 0) 
+	if (insn_size == 0) 
 	{
 		return InteractiveDebuggerPipe("Failed could not disassemble instruction at 0x%p\n", cip);
 	}
 
-	PVOID RetAddr = (PVOID)((PUCHAR)cip + inst.size);
+	PVOID RetAddr = (PVOID)((PUCHAR)cip + insn_size);
 	if (ContextSetNextAvailableBreakpoint(ExceptionInfo->ContextRecord, &StepOverRegister, 0, (BYTE*)RetAddr, 0, 1, InteractiveBreakpointCallback)) 
 	{
 		LastContext = *ExceptionInfo->ContextRecord;
@@ -1468,31 +1465,21 @@ const char* HandleNopInstruction(struct _EXCEPTION_POINTERS* ExceptionInfo, cons
 	if (!data || !ParseHex(data, &Address))
 		return InteractiveDebuggerPipe("Invalid instruction address: %s\n", data);
 
-	_DecodeType DecodeType;
-	_DecodeResult Result;
-	_OffsetType Offset = 0;
-	_DecodedInst DecodedInstruction;
-	unsigned int DecodedInstructionsCount = 0;
+	int insn_size = 0;
 	DWORD OldProtect;
 
-#ifdef _WIN64
-	DecodeType = Decode64Bits;
-#else
-	DecodeType = Decode32Bits;
-#endif
-
 	if (Address)
-		Result = distorm_decode(Offset, (const unsigned char*)Address, CHUNKSIZE, DecodeType, &DecodedInstruction, 1, &DecodedInstructionsCount);
+		insn_size = lde((void*)Address);
 
-	if (!DecodedInstruction.size)
+	if (insn_size <= 0)
 		return InteractiveDebuggerPipe("Failed Nop instruction at 0x%p\n", Address);
 
-	VirtualProtect((LPVOID)Address, DecodedInstruction.size, PAGE_EXECUTE_READWRITE, &OldProtect);
-	for (unsigned int i = 0; i < DecodedInstruction.size; i++) 
+	VirtualProtect((LPVOID)Address, (SIZE_T)insn_size, PAGE_EXECUTE_READWRITE, &OldProtect);
+	for (int i = 0; i < insn_size; i++) 
 		*((BYTE*)Address + i) = 0x90;
 
-	VirtualProtect((LPVOID)Address, DecodedInstruction.size, OldProtect, &OldProtect);
-	return InteractiveDebuggerPipe("%p|%u\n", Address, DecodedInstruction.size);
+	VirtualProtect((LPVOID)Address, (SIZE_T)insn_size, OldProtect, &OldProtect);
+	return InteractiveDebuggerPipe("%p|%u\n", Address, (unsigned int)insn_size);
 }
 
 const char* HandlePatchBytes(struct _EXCEPTION_POINTERS* ExceptionInfo, const char* data)
