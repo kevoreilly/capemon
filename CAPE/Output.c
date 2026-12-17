@@ -31,8 +31,7 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 TCHAR DebugBuffer[BUFFER_SIZE];
 TCHAR PipeBuffer[BUFFER_SIZE];
 TCHAR ErrorBuffer[BUFFER_SIZE];
-CHAR DebuggerLine[BUFFER_SIZE];
-CHAR StringsLine[BUFFER_SIZE], *StringsFile;
+char *StringsFile;
 
 extern char* GetResultsPath(char* FolderName);
 extern BOOL is_wow64_process(void);
@@ -41,7 +40,8 @@ extern BOOL StopTrace;
 extern struct CapeMetadata *CapeMetaData;
 extern ULONG_PTR base_of_dll_of_interest;
 HANDLE DebuggerLog, Strings;
-extern SIZE_T LastWriteLength;
+static volatile LONG DebuggerLogFailed;
+static volatile LONG StringsLogFailed;
 
 //**************************************************************************************
 void OutputString(_In_ LPCTSTR lpOutputString, va_list args)
@@ -239,7 +239,10 @@ void DebuggerOutput(_In_ LPCTSTR lpOutputString, ...)
 //**************************************************************************************
 {
 	va_list args;
-	char *FullPathName, *OutputFilename, *Character;
+	char *Character;
+	HANDLE hLog;
+	CHAR Line[BUFFER_SIZE];
+	DWORD BytesWritten = 0;
 
 	if (g_config.no_logs > 1 || StopTrace)
 		return;
@@ -253,55 +256,77 @@ void DebuggerOutput(_In_ LPCTSTR lpOutputString, ...)
 		return;
 	}
 
-	FullPathName = GetResultsPath("debugger");
-
-	OutputFilename = (char*)calloc(MAX_PATH, sizeof(BYTE));
-
-	if (OutputFilename == NULL)
+	hLog = (HANDLE)InterlockedCompareExchangePointer((PVOID volatile *)&DebuggerLog, NULL, NULL);
+	if (!hLog)
 	{
-		ErrorOutput("DebuggerOutput: failed to allocate memory for file name string");
-		return;
-	}
-
-	sprintf_s(OutputFilename, MAX_PATH, "%u.log", GetCurrentProcessId());
-
-	PathAppend(FullPathName, OutputFilename);
-
-	free(OutputFilename);
-
-	if (!DebuggerLog)
-	{
-		time_t Time;
-		CHAR TimeBuffer[64];
-
-		DebuggerLog = CreateFile(FullPathName, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-
-		if (DebuggerLog == INVALID_HANDLE_VALUE)
+		if (InterlockedCompareExchange(&DebuggerLogFailed, 0, 0))
 		{
-			ErrorOutput("DebuggerOutput: Unable to open debugger logfile %s", FullPathName);
+			va_end(args);
 			return;
 		}
-		DebugOutput("DebuggerOutput: Debugger logfile %s.\n", FullPathName);
 
-		time(&Time);
-		memset(DebuggerLine, 0, sizeof(DebuggerLine));
-		ctime_s(TimeBuffer, 64, (const time_t *)&Time);
-		_snprintf_s(DebuggerLine, MAX_PATH, _TRUNCATE, "CAPE Sandbox - Debugger log: %s" , TimeBuffer);
-		WriteFile(DebuggerLog, DebuggerLine, (DWORD)strlen(DebuggerLine), (LPDWORD)&LastWriteLength, NULL);
-		while (*lpOutputString == 0x0a)
-			lpOutputString++;
+		char *FullPathName = GetResultsPath("debugger");
+		CHAR OutputFilename[MAX_PATH];
+
+		if (!FullPathName)
+		{
+			ErrorOutput("DebuggerOutput: failed to obtain debugger results path");
+			va_end(args);
+			return;
+		}
+
+		sprintf_s(OutputFilename, sizeof(OutputFilename), "%u.log", GetCurrentProcessId());
+		PathAppend(FullPathName, OutputFilename);
+
+		hLog = CreateFile(FullPathName, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (hLog == INVALID_HANDLE_VALUE)
+		{
+			ErrorOutput("DebuggerOutput: Unable to open debugger logfile %s", FullPathName);
+			free(FullPathName);
+			InterlockedExchange(&DebuggerLogFailed, 1);
+			va_end(args);
+			return;
+		}
+
+		if (InterlockedCompareExchangePointer((PVOID volatile *)&DebuggerLog, hLog, NULL) != NULL)
+		{
+			CloseHandle(hLog);
+			hLog = (HANDLE)InterlockedCompareExchangePointer((PVOID volatile *)&DebuggerLog, NULL, NULL);
+		}
+		else
+		{
+			time_t Time;
+			CHAR TimeBuffer[64];
+			CHAR HeaderLine[BUFFER_SIZE];
+			DWORD HeaderWritten = 0;
+
+			DebugOutput("DebuggerOutput: Debugger logfile %s.\n", FullPathName);
+
+			time(&Time);
+			memset(HeaderLine, 0, sizeof(HeaderLine));
+			ctime_s(TimeBuffer, sizeof(TimeBuffer), (const time_t *)&Time);
+			_snprintf_s(HeaderLine, MAX_PATH, _TRUNCATE, "CAPE Sandbox - Debugger log: %s" , TimeBuffer);
+			WriteFile(hLog, HeaderLine, (DWORD)strlen(HeaderLine), &HeaderWritten, NULL);
+			while (*lpOutputString == 0x0a)
+				lpOutputString++;
+		}
+
+		free(FullPathName);
 	}
 
-	memset(DebuggerLine, 0, sizeof(DebuggerLine));
-	_vsnprintf_s(DebuggerLine, MAX_PATH, _TRUNCATE, lpOutputString, args);
-	Character = DebuggerLine;
-	while (*Character)
-	{   // Restrict to ASCII range
-		if (*Character < 0x0a || *Character > 0x7E)
-			*Character = 0x3F;  // '?'
-		Character++;
+	if (hLog != NULL && hLog != INVALID_HANDLE_VALUE)
+	{
+		memset(Line, 0, sizeof(Line));
+		_vsnprintf_s(Line, MAX_PATH, _TRUNCATE, lpOutputString, args);
+		Character = Line;
+		while (*Character)
+		{   // Restrict to ASCII range
+			if (*Character < 0x0a || *Character > 0x7E)
+				*Character = 0x3F;  // '?'
+			Character++;
+		}
+		WriteFile(hLog, Line, (DWORD)strlen(Line), &BytesWritten, NULL);
 	}
-	WriteFile(DebuggerLog, DebuggerLine, (DWORD)strlen(DebuggerLine), (LPDWORD)&LastWriteLength, NULL);
 
 	va_end(args);
 
@@ -313,54 +338,79 @@ void StringsOutput(_In_ LPCTSTR lpOutputString, ...)
 //**************************************************************************************
 {
 	va_list args;
-	char *OutputFilename, *Character;
+	char *Character;
+	HANDLE hStrings;
+	CHAR Line[BUFFER_SIZE];
+	DWORD BytesWritten = 0;
 
 	va_start(args, lpOutputString);
 
-	StringsFile = GetResultsPath("CAPE");
-
-	OutputFilename = (char*)calloc(MAX_PATH, sizeof(BYTE));
-
-	if (OutputFilename == NULL)
+	hStrings = (HANDLE)InterlockedCompareExchangePointer((PVOID volatile *)&Strings, NULL, NULL);
+	if (!hStrings)
 	{
-		ErrorOutput("StringsOutput: failed to allocate memory for file name string");
-		return;
-	}
-
-	sprintf_s(OutputFilename, MAX_PATH, "%u.txt", GetCurrentProcessId());
-
-	PathAppend(StringsFile, OutputFilename);
-
-	free(OutputFilename);
-
-	if (!Strings)
-	{
-		Strings = CreateFile(StringsFile, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-
-		if (Strings == INVALID_HANDLE_VALUE)
+		if (InterlockedCompareExchange(&StringsLogFailed, 0, 0))
 		{
-			ErrorOutput("StringsOutput: Unable to open strings output file %s", StringsFile);
+			va_end(args);
 			return;
 		}
 
-		DebugOutput("StringsOutput: Output file %s.\n", StringsFile);
+		char *FilePath = (char *)InterlockedCompareExchangePointer((PVOID volatile *)&StringsFile, NULL, NULL);
+		if (!FilePath)
+		{
+			char *NewPath = GetResultsPath("CAPE");
+			CHAR OutputFilename[MAX_PATH];
+
+			if (!NewPath)
+			{
+				ErrorOutput("StringsOutput: failed to obtain CAPE results path");
+				va_end(args);
+				return;
+			}
+
+			sprintf_s(OutputFilename, sizeof(OutputFilename), "%u.txt", GetCurrentProcessId());
+			PathAppend(NewPath, OutputFilename);
+
+			if (InterlockedCompareExchangePointer((PVOID volatile *)&StringsFile, NewPath, NULL) != NULL)
+				free(NewPath);
+			FilePath = (char *)InterlockedCompareExchangePointer((PVOID volatile *)&StringsFile, NULL, NULL);
+		}
+
+		hStrings = CreateFile(FilePath, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (hStrings == INVALID_HANDLE_VALUE)
+		{
+			ErrorOutput("StringsOutput: Unable to open strings output file %s", FilePath);
+			InterlockedExchange(&StringsLogFailed, 1);
+			va_end(args);
+			return;
+		}
+
+		if (InterlockedCompareExchangePointer((PVOID volatile *)&Strings, hStrings, NULL) != NULL)
+		{
+			CloseHandle(hStrings);
+			hStrings = (HANDLE)InterlockedCompareExchangePointer((PVOID volatile *)&Strings, NULL, NULL);
+		}
+		else
+			DebugOutput("StringsOutput: Output file %s.\n", FilePath);
 	}
 
-	memset(StringsLine, 0, sizeof(StringsLine));
-	_vsnprintf_s(StringsLine, MAX_PATH, _TRUNCATE, lpOutputString, args);
-	Character = StringsLine;
-	while (*Character)
-	{   // Restrict to ASCII range
-		if (*Character < 0x0a || *Character > 0x7E)
-			*Character = 0x3F;  // '?'
-		Character++;
+	if (hStrings != NULL && hStrings != INVALID_HANDLE_VALUE)
+	{
+		memset(Line, 0, sizeof(Line));
+		_vsnprintf_s(Line, MAX_PATH, _TRUNCATE, lpOutputString, args);
+		Character = Line;
+		while (*Character)
+		{   // Restrict to ASCII range
+			if (*Character < 0x0a || *Character > 0x7E)
+				*Character = 0x3F;  // '?'
+			Character++;
+		}
+
+		DebuggerOutput("%.64s", Line);
+
+		if (strlen(Line) + 1 < MAX_PATH)
+			*Character = 0x0a;
+		WriteFile(hStrings, Line, (DWORD)strlen(Line), &BytesWritten, NULL);
 	}
-
-	DebuggerOutput("%.64s", StringsLine);
-
-	if (strlen(StringsLine) + 1 < MAX_PATH)
-		*Character = 0x0a;
-	WriteFile(Strings, StringsLine, (DWORD)strlen(StringsLine), (LPDWORD)&LastWriteLength, NULL);
 
 	va_end(args);
 

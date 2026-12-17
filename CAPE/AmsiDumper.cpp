@@ -30,8 +30,6 @@ https://github.com/microsoft/Windows-classic-samples/tree/main/Samples/AmsiProvi
 #include <wrl/module.h>
 #undef NTDDI_VERSION
 #define NTDDI_VERSION WDK_NTDDI_VERSION
-#include <string>
-#include <chrono>
 #include <shlwapi.h>
 
 // From CAPE.h
@@ -42,7 +40,6 @@ https://github.com/microsoft/Windows-classic-samples/tree/main/Samples/AmsiProvi
 #define AMSI_MAX_STREAM_SIZE 0x4000000
 
 using namespace Microsoft::WRL;
-using namespace std;
 
 extern "C" void DebugOutput(_In_ LPCTSTR lpOutputString, ...);
 extern "C" void ErrorOutput(_In_ LPCTSTR lpOutputString, ...);

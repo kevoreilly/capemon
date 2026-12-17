@@ -14,7 +14,13 @@ BOOL IsHookViaWbemLocator(void) {
 }
 
 void SetHookViaWbemLocator(BOOL val) {
-	BOOL *p = (BOOL *)LOOKUP_THREAD(&g_wmi_locator_lookup, BOOL);
+	BOOL *p = (BOOL *)lookup_get(&g_wmi_locator_lookup, (ULONG_PTR)GetCurrentThreadId(), NULL);
+	if (!p) {
+		lasterror_t lasterrors;
+		get_lasterrors(&lasterrors);
+		p = (BOOL *)LOOKUP_THREAD(&g_wmi_locator_lookup, BOOL);
+		set_lasterrors(&lasterrors);
+	}
 	if (p)
 		*p = val;
 }
