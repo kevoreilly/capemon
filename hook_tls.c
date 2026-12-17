@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // TLS 1.3 support based on https://github.com/ngo/win-frida-scripts/blob/master/lsasslkeylog-easy/keylog.js
 
 #include <stdio.h>
+#include <stdlib.h>
 #include "hooking.h"
 #include "lookup.h"
 #include <ncrypt.h>
@@ -27,25 +28,60 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //#define DEBUG_COMMENTS
 #define BUFFER_SIZE 0x1000
 
-typedef struct _ThreadRandom {
+typedef struct _TlsThreadState {
+	int stage;
+	BOOL client_random_valid;
 	char ClientRandomRepr[32*2+1];
-} ThreadRandom;
+	BOOL tls13_client_random_valid;
+	char TLS13ClientRandomRepr[32*2+1];
+} TlsThreadState;
 
 extern void DebugOutput(_In_ LPCTSTR lpOutputString, ...);
 extern char* GetResultsPath(char* FolderName);
-static BOOL Logged;
-static BOOL LoggedTLS13;
+static volatile LONG Logged;
+static volatile LONG LoggedTLS13;
 HANDLE TlsLog;
 
-typedef struct _TLS13ClientRandom {
-	char ClientRandomRepr[32*2+1];
-} TLS13ClientRandom;
+// Per-thread TLS state stored in a lock-free lookup table keyed by TID
+// rather than __declspec(thread) so capemon.dll does not emit a .tls
+// directory or perturb TEB->ThreadLocalStoragePointer (GS:0x58 / FS:0x2C).
+static lookup_t g_tls_thread_state;
 
-static __declspec(thread) int t_stage = 0;
-static __declspec(thread) ThreadRandom t_client_random;
-static __declspec(thread) BOOL t_client_random_valid = FALSE;
-static __declspec(thread) TLS13ClientRandom t_tls13_client_random;
-static __declspec(thread) BOOL t_tls13_client_random_valid = FALSE;
+static TlsThreadState *GetTlsThreadState(void)
+{
+	return (TlsThreadState *)lookup_get(&g_tls_thread_state, (ULONG_PTR)GetCurrentThreadId(), NULL);
+}
+
+static TlsThreadState *GetOrCreateTlsThreadState(void)
+{
+	lasterror_t lasterrors;
+	TlsThreadState *state;
+
+	state = (TlsThreadState *)lookup_get(&g_tls_thread_state, (ULONG_PTR)GetCurrentThreadId(), NULL);
+	if (state)
+		return state;
+
+	get_lasterrors(&lasterrors);
+	state = LOOKUP_THREAD(&g_tls_thread_state, TlsThreadState);
+	set_lasterrors(&lasterrors);
+	return state;
+}
+
+static BOOL LooksLikeClientHello(const UCHAR *p, ULONG cb)
+{
+	if (!p || cb < 40)
+		return FALSE;
+	if (p[0] != 0x01)                        // handshake type = client_hello
+		return FALSE;
+	ULONG body_len = ((ULONG)p[1] << 16) | ((ULONG)p[2] << 8) | (ULONG)p[3];
+	// body_len excludes the 4-byte header. Reasonable ClientHello: 34..16384.
+	if (body_len < 34 || body_len > 0x4000)
+		return FALSE;
+	// Body starts with legacy_version = 0x0303 (TLS 1.2 per RFC 8446 4.1.2).
+	if (p[4] != 0x03 || p[5] != 0x03)
+		return FALSE;
+	return TRUE;
+}
 
 void HexEncode(char *Dest, const uint8_t *Source, uint32_t Length)
 {
@@ -57,89 +93,102 @@ void HexEncode(char *Dest, const uint8_t *Source, uint32_t Length)
 	*Dest = 0;
 }
 
+static HANDLE GetTlsLogHandle(BOOL IsTls13)
+{
+	HANDLE hLog = (HANDLE)InterlockedCompareExchangePointer((PVOID volatile *)&TlsLog, NULL, NULL);
+	volatile LONG *pLogged = IsTls13 ? &LoggedTLS13 : &Logged;
+
+	if (hLog == NULL || *pLogged == 0) {
+		char *FullPathName = GetResultsPath("tlsdump");
+		if (FullPathName) {
+			PathAppend(FullPathName, "tlsdump.log");
+			if (InterlockedCompareExchange(pLogged, 1, 0) == 0)
+				DebugOutput("TLS %s secrets logged to: %s", IsTls13 ? "1.3" : "1.2", FullPathName);
+			if (hLog == NULL) {
+				HANDLE hFile = CreateFile(FullPathName, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+				if (hFile != INVALID_HANDLE_VALUE) {
+					if (InterlockedCompareExchangePointer((PVOID volatile *)&TlsLog, hFile, NULL) != NULL)
+						CloseHandle(hFile);
+				}
+				else {
+					InterlockedCompareExchangePointer((PVOID volatile *)&TlsLog, INVALID_HANDLE_VALUE, NULL);
+				}
+				hLog = (HANDLE)InterlockedCompareExchangePointer((PVOID volatile *)&TlsLog, NULL, NULL);
+			}
+			free(FullPathName);
+		}
+	}
+
+	return hLog;
+}
+
 void LogTls(char* ClientRandomRepr, char* ServerRandomRepr, char* MasterSecretRepr)
 {
-	SIZE_T LastWriteLength = 0;
-	char *FullPathName = GetResultsPath("tlsdump");
-	PathAppend(FullPathName, "tlsdump.log");
-	if (!Logged) {
-		Logged = TRUE;
-		DebugOutput("TLS 1.2 secrets logged to: %s", FullPathName);
-	}
-	HANDLE hLog = TlsLog;
-	if (hLog == NULL) {
-		HANDLE hFile = CreateFile(FullPathName, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-		if (hFile != INVALID_HANDLE_VALUE) {
-			if (InterlockedCompareExchangePointer(&TlsLog, hFile, NULL) != NULL) {
-				CloseHandle(hFile);
-			}
-		} else {
-			InterlockedCompareExchangePointer(&TlsLog, INVALID_HANDLE_VALUE, NULL);
-		}
-		hLog = TlsLog;
-	}
+	lasterror_t lasterrors;
+	DWORD LastWriteLength = 0;
+
+	get_lasterrors(&lasterrors);
+	HANDLE hLog = GetTlsLogHandle(FALSE);
 	if (hLog != INVALID_HANDLE_VALUE && hLog != NULL) {
 		CHAR SecretsLine[BUFFER_SIZE];
 		_snprintf_s(SecretsLine, BUFFER_SIZE, _TRUNCATE, "client_random: %s, server_random: %s, master_secret: %s\n", ClientRandomRepr, ServerRandomRepr, MasterSecretRepr);
-		WriteFile(hLog, SecretsLine, (DWORD)strlen(SecretsLine), (LPDWORD)&LastWriteLength, NULL);
+		WriteFile(hLog, SecretsLine, (DWORD)strlen(SecretsLine), &LastWriteLength, NULL);
 	}
+	set_lasterrors(&lasterrors);
 }
 
 // Log TLS 1.3 traffic secrets in NSS SSLKEYLOGFILE format
 void LogTls13(const char* Label, const char* ClientRandomRepr, const char* SecretRepr)
 {
-	SIZE_T LastWriteLength = 0;
-	char *FullPathName = GetResultsPath("tlsdump");
-	PathAppend(FullPathName, "tlsdump.log");
-	if (!LoggedTLS13) {
-		LoggedTLS13 = TRUE;
-		DebugOutput("TLS 1.3 secrets logged to: %s", FullPathName);
-	}
-	HANDLE hLog = TlsLog;
-	if (hLog == NULL) {
-		HANDLE hFile = CreateFile(FullPathName, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-		if (hFile != INVALID_HANDLE_VALUE) {
-			if (InterlockedCompareExchangePointer(&TlsLog, hFile, NULL) != NULL) {
-				CloseHandle(hFile);
-			}
-		} else {
-			InterlockedCompareExchangePointer(&TlsLog, INVALID_HANDLE_VALUE, NULL);
-		}
-		hLog = TlsLog;
-	}
+	lasterror_t lasterrors;
+	DWORD LastWriteLength = 0;
+
+	get_lasterrors(&lasterrors);
+	HANDLE hLog = GetTlsLogHandle(TRUE);
 	if (hLog != INVALID_HANDLE_VALUE && hLog != NULL) {
 		CHAR SecretsLine[BUFFER_SIZE];
 		_snprintf_s(SecretsLine, BUFFER_SIZE, _TRUNCATE, "%s %s %s\n", Label, ClientRandomRepr, SecretRepr);
-		WriteFile(hLog, SecretsLine, (DWORD)strlen(SecretsLine), (LPDWORD)&LastWriteLength, NULL);
+		WriteFile(hLog, SecretsLine, (DWORD)strlen(SecretsLine), &LastWriteLength, NULL);
 	}
+	set_lasterrors(&lasterrors);
 }
 
 BOOL GetRandoms(PNCryptBufferDesc pParameterList, char* ClientRandomRepr, char* ServerRandomRepr)
 {
 	BOOL ret = FALSE;
 	if (pParameterList) {
-		for (unsigned int i = 0; i < pParameterList->cBuffers; i++) {
-			if (pParameterList->pBuffers[i].BufferType == NCRYPTBUFFER_SSL_CLIENT_RANDOM) {
-				HexEncode(ClientRandomRepr, pParameterList->pBuffers[i].pvBuffer, pParameterList->pBuffers[i].cbBuffer);
+		__try {
+			if (pParameterList->pBuffers) {
+				for (unsigned int i = 0; i < pParameterList->cBuffers; i++) {
+					NCryptBuffer *b = &pParameterList->pBuffers[i];
+					if (!b->pvBuffer || !b->cbBuffer || b->cbBuffer > 32)
+						continue;
+					if (b->BufferType == NCRYPTBUFFER_SSL_CLIENT_RANDOM) {
+						HexEncode(ClientRandomRepr, (const uint8_t *)b->pvBuffer, b->cbBuffer);
 #ifdef DEBUG_COMMENTS
-				DebugOutput("GetRandoms: ClientRandom %s", ClientRandomRepr);
+						DebugOutput("GetRandoms: ClientRandom %s", ClientRandomRepr);
 #endif
-				ret = TRUE;
-
-			}
-			else if (pParameterList->pBuffers[i].BufferType == NCRYPTBUFFER_SSL_SERVER_RANDOM) {
-				HexEncode(ServerRandomRepr, pParameterList->pBuffers[i].pvBuffer, pParameterList->pBuffers[i].cbBuffer);
+						ret = TRUE;
+					}
+					else if (b->BufferType == NCRYPTBUFFER_SSL_SERVER_RANDOM) {
+						HexEncode(ServerRandomRepr, (const uint8_t *)b->pvBuffer, b->cbBuffer);
 #ifdef DEBUG_COMMENTS
-				DebugOutput("GetRandoms: ServerRandom %s", ServerRandomRepr);
+						DebugOutput("GetRandoms: ServerRandom %s", ServerRandomRepr);
 #endif
+					}
+				}
 			}
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER) {
+			DebugOutput("GetRandoms: exception inspecting parameter list");
 		}
 	}
 	if (ret == FALSE) {
-		if (t_client_random_valid) {
-			memcpy(ClientRandomRepr, t_client_random.ClientRandomRepr, 32*2+1);
+		TlsThreadState *state = GetTlsThreadState();
+		if (state && state->client_random_valid) {
+			memcpy(ClientRandomRepr, state->ClientRandomRepr, sizeof(state->ClientRandomRepr));
 #ifdef DEBUG_COMMENTS
-			DebugOutput("GetRandoms: Stashed ClientRandom %s", t_client_random.ClientRandomRepr);
+			DebugOutput("GetRandoms: Stashed ClientRandom %s", state->ClientRandomRepr);
 #endif
 			ret = TRUE;
 		}
@@ -291,21 +340,23 @@ HOOKDEF(NTSTATUS, WINAPI, SslHashHandshake,
 	_In_	DWORD				cbInput,
 	_In_	DWORD				dwFlags
 ) {
-	unsigned int ClientRandomLength = 0;
 	NTSTATUS ret = Old_SslHashHandshake(hSslProvider, hHandshakeHash, pbInput, cbInput, dwFlags);
-	PWORD pwVersion = (PWORD)(pbInput+4);
-	if (pbInput && *pbInput == 1 && *pwVersion == 0x0303) {
-		t_stage = 0;
-		// Match upstream (Kev) semantics: stash the client_random only if one
-		// hasn't already been captured for this thread (was `if (R == NULL)`).
-		if (!t_client_random_valid) {
-			memset(&t_client_random, 0, sizeof(t_client_random));
-			HexEncode(t_client_random.ClientRandomRepr, (uint8_t*)(pbInput+6), 32);
-			t_client_random_valid = TRUE;
+	__try {
+		if (LooksLikeClientHello(pbInput, cbInput)) {
+			TlsThreadState *state = GetOrCreateTlsThreadState();
+			if (state) {
+				state->stage = 0;
+				memset(state->ClientRandomRepr, 0, sizeof(state->ClientRandomRepr));
+				HexEncode(state->ClientRandomRepr, (const uint8_t *)(pbInput + 6), 32);
+				state->client_random_valid = TRUE;
 #ifdef DEBUG_COMMENTS
-			DebugOutput("SslHashHandshake: ClientRandom %s", t_client_random.ClientRandomRepr);
+				DebugOutput("SslHashHandshake: ClientRandom %s", state->ClientRandomRepr);
 #endif
+			}
 		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		DebugOutput("SslHashHandshake: exception inspecting handshake buffer");
 	}
 	return ret;
 }
@@ -332,8 +383,12 @@ HOOKDEF(NTSTATUS, WINAPI, SslExpandTrafficKeys,
 		return ret;
 
 	// Determine stage: first call = handshake secrets, second call = application secrets
-	int stage = t_stage;
-	t_stage = stage + 1;
+	TlsThreadState *state = GetOrCreateTlsThreadState();
+	int stage = 0;
+	if (state) {
+		stage = state->stage;
+		state->stage = stage + 1;
+	}
 
 	const char *ClientLabel = (stage == 0) ? "CLIENT_HANDSHAKE_TRAFFIC_SECRET" : "CLIENT_TRAFFIC_SECRET_0";
 	const char *ServerLabel = (stage == 0) ? "SERVER_HANDSHAKE_TRAFFIC_SECRET" : "SERVER_TRAFFIC_SECRET_0";
@@ -346,7 +401,9 @@ HOOKDEF(NTSTATUS, WINAPI, SslExpandTrafficKeys,
 			char SecretRepr[48*2+1] = "";
 			HexEncode(SecretRepr, Secret, SecretSize);
 			if (strcmp("", SecretRepr)) {
+#ifdef DEBUG_COMMENTS
 				DebugOutput("%s %s %s", ClientLabel, ClientRandomRepr, SecretRepr);
+#endif
 				LogTls13(ClientLabel, ClientRandomRepr, SecretRepr);
 			}
 		}
@@ -360,7 +417,9 @@ HOOKDEF(NTSTATUS, WINAPI, SslExpandTrafficKeys,
 			char SecretRepr[48*2+1] = "";
 			HexEncode(SecretRepr, Secret, SecretSize);
 			if (strcmp("", SecretRepr)) {
+#ifdef DEBUG_COMMENTS
 				DebugOutput("%s %s %s", ServerLabel, ClientRandomRepr, SecretRepr);
+#endif
 				LogTls13(ServerLabel, ClientRandomRepr, SecretRepr);
 			}
 		}
@@ -396,7 +455,9 @@ HOOKDEF(NTSTATUS, WINAPI, SslExpandExporterMasterKey,
 			char SecretRepr[48*2+1] = "";
 			HexEncode(SecretRepr, Secret, SecretSize);
 			if (strcmp("", SecretRepr)) {
+#ifdef DEBUG_COMMENTS
 				DebugOutput("EXPORTER_SECRET %s %s", ClientRandomRepr, SecretRepr);
+#endif
 				LogTls13("EXPORTER_SECRET", ClientRandomRepr, SecretRepr);
 			}
 		}
@@ -428,22 +489,6 @@ HOOKDEF(NTSTATUS, WINAPI, SslExpandExporterMasterKey,
 
 typedef PVOID BCRYPT_HASH_HANDLE;
 
-static BOOL LooksLikeClientHello(const UCHAR *p, ULONG cb)
-{
-	if (!p || cb < 40)
-		return FALSE;
-	if (p[0] != 0x01)                        // handshake type = client_hello
-		return FALSE;
-	ULONG body_len = ((ULONG)p[1] << 16) | ((ULONG)p[2] << 8) | (ULONG)p[3];
-	// body_len excludes the 4-byte header. Reasonable ClientHello: 34..16384.
-	if (body_len < 34 || body_len > 0x4000)
-		return FALSE;
-	// Body starts with legacy_version = 0x0303 (TLS 1.2 per RFC 8446 ┬º4.1.2).
-	if (p[4] != 0x03 || p[5] != 0x03)
-		return FALSE;
-	return TRUE;
-}
-
 HOOKDEF(NTSTATUS, WINAPI, BCryptHashData,
 	_Inout_	BCRYPT_HASH_HANDLE	hHash,
 	_In_	PUCHAR				pbInput,
@@ -453,13 +498,16 @@ HOOKDEF(NTSTATUS, WINAPI, BCryptHashData,
 	// Heuristic read-only inspection. We don't modify the buffer.
 	__try {
 		if (LooksLikeClientHello(pbInput, cbInput)) {
-			t_stage = 0;
-			memset(&t_tls13_client_random, 0, sizeof(t_tls13_client_random));
-			HexEncode(t_tls13_client_random.ClientRandomRepr, pbInput + 6, 32);
-			t_tls13_client_random_valid = TRUE;
+			TlsThreadState *state = GetOrCreateTlsThreadState();
+			if (state) {
+				state->stage = 0;
+				memset(state->TLS13ClientRandomRepr, 0, sizeof(state->TLS13ClientRandomRepr));
+				HexEncode(state->TLS13ClientRandomRepr, pbInput + 6, 32);
+				state->tls13_client_random_valid = TRUE;
 #ifdef DEBUG_COMMENTS
-			DebugOutput("BCryptHashData: stashed TLS 1.3 client_random for thread %d: %s", (int)GetCurrentThreadId(), t_tls13_client_random.ClientRandomRepr);
+				DebugOutput("BCryptHashData: stashed TLS 1.3 client_random for thread %d: %s", (int)GetCurrentThreadId(), state->TLS13ClientRandomRepr);
 #endif
+			}
 		}
 	}
 	__except(EXCEPTION_EXECUTE_HANDLER) {
@@ -507,13 +555,18 @@ HOOKDEF(NTSTATUS, WINAPI, BCryptKeyDerivation,
 ) {
 	NTSTATUS ret = Old_BCryptKeyDerivation(hKey, pParameterList, pbDerivedKey, cbDerivedKey, pcbResult, dwFlags);
 
-	if (ret != 0 || !pParameterList || !pbDerivedKey)
-		return ret;
-	// TLS 1.3 traffic secrets are SHA-256 (32 bytes) or SHA-384 (48 bytes).
-	if (cbDerivedKey != 32 && cbDerivedKey != 48)
+	if (ret != 0 || !pParameterList || !pbDerivedKey || cbDerivedKey < 32)
 		return ret;
 
 	__try {
+		// TLS 1.3 traffic secrets are SHA-256 (32 bytes) or SHA-384 (48 bytes).
+		ULONG derivedLen = (pcbResult && *pcbResult > 0) ? *pcbResult : cbDerivedKey;
+		if (derivedLen > cbDerivedKey || (derivedLen != 32 && derivedLen != 48))
+			return ret;
+
+		if (!pParameterList->pBuffers)
+			return ret;
+
 		PBYTE hkdfInfo = NULL;
 		DWORD hkdfInfoLen = 0;
 		for (unsigned int i = 0; i < pParameterList->cBuffers; i++) {
@@ -553,7 +606,8 @@ HOOKDEF(NTSTATUS, WINAPI, BCryptKeyDerivation,
 		if (!nssLabel)
 			return ret;
 
-		if (!t_tls13_client_random_valid || !t_tls13_client_random.ClientRandomRepr[0]) {
+		TlsThreadState *state = GetTlsThreadState();
+		if (!state || !state->tls13_client_random_valid || !state->TLS13ClientRandomRepr[0]) {
 #ifdef DEBUG_COMMENTS
 			DebugOutput("BCryptKeyDerivation: TLS 1.3 %s derived but client_random not stashed", nssLabel);
 #endif
@@ -561,11 +615,11 @@ HOOKDEF(NTSTATUS, WINAPI, BCryptKeyDerivation,
 		}
 
 		char SecretRepr[48*2+1] = "";
-		HexEncode(SecretRepr, pbDerivedKey, cbDerivedKey);
+		HexEncode(SecretRepr, pbDerivedKey, derivedLen);
 #ifdef DEBUG_COMMENTS
-		DebugOutput("BCryptKeyDerivation: %s %s %s", nssLabel, t_tls13_client_random.ClientRandomRepr, SecretRepr);
+		DebugOutput("BCryptKeyDerivation: %s %s %s", nssLabel, state->TLS13ClientRandomRepr, SecretRepr);
 #endif
-		LogTls13(nssLabel, t_tls13_client_random.ClientRandomRepr, SecretRepr);
+		LogTls13(nssLabel, state->TLS13ClientRandomRepr, SecretRepr);
 	}
 	__except(EXCEPTION_EXECUTE_HANDLER) {
 		DebugOutput("BCryptKeyDerivation: exception parsing HKDF info");
@@ -613,11 +667,18 @@ HOOKDEF(NTSTATUS, WINAPI, BCryptDeriveKey,
 
 	// Only interested in successful TLS PRF derivations that produce a 48-byte
 	// master secret. Other uses (key expansion, IV derivation, arbitrary KDF
-	// consumers) we ignore ΓÇö wireshark derives the key block from master+randoms.
-	if (ret != 0 || !pwszKDF || !pParameterList || !pbDerivedKey || cbDerivedKey != 48)
+	// consumers) we ignore -- wireshark derives the key block from master+randoms.
+	if (ret != 0 || !pwszKDF || !pParameterList || !pbDerivedKey || cbDerivedKey < 48)
 		return ret;
 
 	__try {
+		ULONG derivedLen = (pcbResult && *pcbResult > 0) ? *pcbResult : cbDerivedKey;
+		if (derivedLen != 48 || derivedLen > cbDerivedKey)
+			return ret;
+
+		if (!pParameterList->pBuffers)
+			return ret;
+
 		if (wcscmp(pwszKDF, L"TLS_PRF") != 0)
 			return ret;
 
