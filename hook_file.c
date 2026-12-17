@@ -177,15 +177,16 @@ static void cache_file(HANDLE file_handle, const wchar_t *path, unsigned int len
 	r = lookup_get(&g_files, (ULONG_PTR)file_handle, NULL);
 	if (r == NULL) {
 		r = lookup_add(&g_files, (ULONG_PTR)file_handle, sizeof(file_record_t) + length_in_chars * sizeof(wchar_t) + sizeof(wchar_t));
+		if (r != NULL) {
+			memset(r, 0, sizeof(*r));
+			r->attributes = attributes;
+			r->length = length_in_chars;
 
-		memset(r, 0, sizeof(*r));
-		r->attributes = attributes;
-		r->length = length_in_chars;
-
-		wcsncpy(r->filename, path, r->length + 1);
+			wcsncpy(r->filename, path, r->length + 1);
 #ifdef DEBUG_COMMENTS
-		DebugOutput("cache_file: Adding file handle to tracking: 0x%x, %ws", file_handle, path);
+			DebugOutput("cache_file: Adding file handle to tracking: 0x%x, %ws", file_handle, path);
 #endif
+		}
 	}
 
 	set_lasterrors(&lasterror);

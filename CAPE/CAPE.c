@@ -1662,19 +1662,14 @@ char* GetResultsPath(char* FolderName)
 char* GetName()
 //**************************************************************************************
 {
-	char *FullPathName,*OutputFilename;
+	char *FullPathName;
+	char OutputFilename[MAX_PATH];
 	SYSTEMTIME Time;
 	unsigned int random;
 
 	FullPathName = GetResultsPath("CAPE");
-
-	OutputFilename = (char*)calloc(MAX_PATH, sizeof(char));
-
-	if (OutputFilename == NULL)
-	{
-		ErrorOutput("GetName: failed to allocate memory for file name string");
+	if (FullPathName == NULL)
 		return 0;
-	}
 
 	hook_disable();
 
@@ -1686,14 +1681,13 @@ char* GetName()
 	if (!random)
 	{
 		ErrorOutput("GetName: failed to obtain a random number");
+		free(FullPathName);
 		return 0;
 	}
 
-	sprintf_s(OutputFilename, MAX_PATH*sizeof(char), "%u_%d%u%u%u%u%u%u%u", GetCurrentProcessId(), abs(random * Time.wMilliseconds), Time.wSecond, Time.wMinute, Time.wHour, Time.wDay, Time.wDayOfWeek, Time.wMonth, Time.wYear);
+	sprintf_s(OutputFilename, sizeof(OutputFilename), "%u_%d%u%u%u%u%u%u%u", GetCurrentProcessId(), abs(random * Time.wMilliseconds), Time.wSecond, Time.wMinute, Time.wHour, Time.wDay, Time.wDayOfWeek, Time.wMonth, Time.wYear);
 
 	PathAppend(FullPathName, OutputFilename);
-
-	free(OutputFilename);
 
 	return FullPathName;
 }
@@ -1703,6 +1697,8 @@ char* GetTempName()
 //**************************************************************************************
 {
 	char *FullPathName = GetResultsPath("CAPE");
+	if (FullPathName == NULL)
+		return 0;
 	PathAppend(FullPathName, "CapeOutput.bin");
 	return FullPathName;
 }
