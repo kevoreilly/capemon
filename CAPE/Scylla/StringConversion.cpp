@@ -1,6 +1,7 @@
 #include "StringConversion.h"
 #include <windows.h>
 #include <cstring>
+#include <new>
 
 const char* StringConversion::ToASCII(const wchar_t* str, char* buf, size_t bufsize)
 {
@@ -20,12 +21,22 @@ const char* StringConversion::ToASCII(const wchar_t* str, char* buf, size_t bufs
 	}
 
 	if ((size_t)req <= bufsize) {
-		WideCharToMultiByte(CP_UTF8, 0, str, -1, buf, (int)bufsize, NULL, NULL);
+		if (WideCharToMultiByte(CP_UTF8, 0, str, -1, buf, req, NULL, NULL) <= 0) {
+			buf[0] = '\0';
+		}
 		return buf;
 	}
 
-	char* temp = new char[req];
-	WideCharToMultiByte(CP_UTF8, 0, str, -1, temp, req, NULL, NULL);
+	char* temp = new (std::nothrow) char[req];
+	if (!temp) {
+		buf[0] = '\0';
+		return buf;
+	}
+	if (WideCharToMultiByte(CP_UTF8, 0, str, -1, temp, req, NULL, NULL) <= 0) {
+		delete[] temp;
+		buf[0] = '\0';
+		return buf;
+	}
 
 	size_t max_bytes = bufsize - 1;
 	size_t truncate_len = max_bytes;
@@ -73,12 +84,22 @@ const wchar_t* StringConversion::ToUTF16(const char* str, wchar_t* buf, size_t b
 	}
 
 	if ((size_t)req <= bufsize) {
-		MultiByteToWideChar(CP_UTF8, 0, str, -1, buf, (int)bufsize);
+		if (MultiByteToWideChar(CP_UTF8, 0, str, -1, buf, req) <= 0) {
+			buf[0] = L'\0';
+		}
 		return buf;
 	}
 
-	wchar_t* temp = new wchar_t[req];
-	MultiByteToWideChar(CP_UTF8, 0, str, -1, temp, req);
+	wchar_t* temp = new (std::nothrow) wchar_t[req];
+	if (!temp) {
+		buf[0] = L'\0';
+		return buf;
+	}
+	if (MultiByteToWideChar(CP_UTF8, 0, str, -1, temp, req) <= 0) {
+		delete[] temp;
+		buf[0] = L'\0';
+		return buf;
+	}
 
 	size_t max_chars = bufsize - 1;
 	size_t truncate_len = max_chars;
