@@ -84,7 +84,8 @@ static int filter_callers(hook_info_t *hookinfo)
 {
 	if (!stricmp(hookinfo->current_hook->funcname, "RtlDispatchException") && !wcsicmp(hookinfo->current_hook->library, L"ntdll"))
 		return 1;
-	if (!stricmp(hookinfo->current_hook->funcname, "NtContinue") && !wcsicmp(hookinfo->current_hook->library, L"ntdll"))
+	if (!stricmp(hookinfo->current_hook->funcname, "NtContinue") &&
+		(!wcsicmp(hookinfo->current_hook->library, L"ntdll") || !wcsicmp(hookinfo->current_hook->library, L"tprtdll")))
 		return 1;
 	if (!stricmp(hookinfo->current_hook->funcname, "compileMethod") && !wcsicmp(hookinfo->current_hook->library, L"clrjit"))
 		return 1;
