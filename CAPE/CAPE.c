@@ -45,6 +45,7 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 
 #include "CAPE.h"
 #include "Debugger.h"
+#include "ExecTrap.h"
 #include "Unpacker.h"
 #include "YaraHarness.h"
 #include "..\alloc.h"
@@ -556,7 +557,7 @@ BOOL IsRegionReadable(PMEMORY_BASIC_INFORMATION pMemInfo)
     if (pMemInfo->Protect & (PAGE_GUARD | PAGE_NOACCESS))
         return FALSE;
 
-    DWORD ReadableMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    DWORD ReadableMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
     return (pMemInfo->Protect & ReadableMask) != 0;
 }
@@ -3826,6 +3827,9 @@ void CAPE_post_init()
 
 	if (g_config.unpacker)
 		UnpackerInit();
+
+	if (g_config.exec_trap)
+		ExecTrapInit();
 
 #ifndef _WIN64
 	if (g_config.wowmon)

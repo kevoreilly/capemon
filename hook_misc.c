@@ -30,6 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "CAPE\CAPE.h"
 #include "CAPE\Injection.h"
 #include "CAPE\Debugger.h"
+#include "CAPE\ExecTrap.h"
 #include "CAPE\YaraHarness.h"
 
 #define STATUS_BAD_COMPRESSION_BUFFER ((NTSTATUS)0xC0000242L)
@@ -844,14 +845,66 @@ HOOKDEF(NTSTATUS, WINAPI, NtSetInformationProcess,
 	__in ULONG ProcessInformationLength
 ) {
 	NTSTATUS ret = 0;
-	if (!g_config.syscall || ProcessInformationClass != ProcessInstrumentationCallback)
+	BOOL exec_trap_handled = FALSE;
+	BOOL info_readable = FALSE;
+	ULONG info_value = 0;
+
+	if ((ProcessInformationClass == ProcessExecuteFlags || ProcessInformationClass == ProcessBreakOnTermination) &&
+		ProcessInformationLength == sizeof(ULONG) && ProcessInformation) {
+		__try {
+			info_value = *(ULONG *)ProcessInformation;
+			info_readable = TRUE;
+		}
+		__except(EXCEPTION_EXECUTE_HANDLER) {
+			info_readable = FALSE;
+		}
+	}
+
+	// With execute traps live in a 32-bit process, real DEP stays on and the
+	// sample's own DEP changes are applied to its virtual DEP state instead
+	if (g_config.exec_trap && ProcessInformationClass == ProcessExecuteFlags && info_readable &&
+		(ProcessHandle == NtCurrentProcess() || pid_from_process_handle(ProcessHandle) == GetCurrentProcessId())) {
+		ret = ExecTrapSetVirtualDep(info_value, &exec_trap_handled);
+	}
+
+	if (!exec_trap_handled && (!g_config.syscall || ProcessInformationClass != ProcessInstrumentationCallback))
 		ret = Old_NtSetInformationProcess(ProcessHandle, ProcessInformationClass, ProcessInformation, ProcessInformationLength);
-	if ((ProcessInformationClass == ProcessExecuteFlags || ProcessInformationClass == ProcessBreakOnTermination) && ProcessInformationLength == 4)
-		LOQ_ntstatus("process", "ii", "ProcessInformationClass", ProcessInformationClass, "ProcessInformation", *(int*)ProcessInformation);
+	if ((ProcessInformationClass == ProcessExecuteFlags || ProcessInformationClass == ProcessBreakOnTermination) && ProcessInformationLength == 4 && info_readable)
+		LOQ_ntstatus("process", "ii", "ProcessInformationClass", ProcessInformationClass, "ProcessInformation", (int)info_value);
 	else
 		LOQ_ntstatus("process", "ib", "ProcessInformationClass", ProcessInformationClass, "ProcessInformation", ProcessInformationLength, ProcessInformation);
 	return ret;
 }
+
+#ifndef _WIN64
+HOOKDEF(BOOL, WINAPI, GetProcessDEPPolicy,
+	__in  HANDLE hProcess,
+	__out LPDWORD lpFlags,
+	__out PBOOL lpPermanent
+) {
+	BOOL ret = FALSE;
+	ULONG flags;
+
+	// Report the sample's virtual DEP state where execute traps keep real DEP on
+	if (g_config.exec_trap && lpFlags && lpPermanent && (hProcess == GetCurrentProcess() || pid_from_process_handle(hProcess) == GetCurrentProcessId()) && ExecTrapGetVirtualDep(&flags)) {
+		BOOL dep_on = (flags & MEM_EXECUTE_OPTION_DISABLE) && !(flags & MEM_EXECUTE_OPTION_ENABLE);
+		__try {
+			*lpFlags = (dep_on ? PROCESS_DEP_ENABLE : 0) | ((flags & MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION) ? PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION : 0);
+			*lpPermanent = (flags & MEM_EXECUTE_OPTION_PERMANENT) ? TRUE : FALSE;
+			ret = TRUE;
+		}
+		__except(EXCEPTION_EXECUTE_HANDLER) {
+			ret = Old_GetProcessDEPPolicy(hProcess, lpFlags, lpPermanent);
+		}
+	}
+	else
+		ret = Old_GetProcessDEPPolicy(hProcess, lpFlags, lpPermanent);
+
+	LOQ_bool("process", "phi", "ProcessHandle", hProcess, "Flags", (ret && lpFlags) ? *lpFlags : 0, "Permanent", (ret && lpPermanent) ? *lpPermanent : 0);
+
+	return ret;
+}
+#endif
 
 HOOKDEF(NTSTATUS, WINAPI, NtQueryInformationProcess,
 	IN HANDLE ProcessHandle,

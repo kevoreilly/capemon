@@ -184,6 +184,8 @@ struct _g_config {
 	char *base_on_apiname[EXCLUSION_MAX];
  	char *dump_on_apinames[EXCLUSION_MAX];
  	wchar_t *coverage_modules[EXCLUSION_MAX];
+	// modules (base names) whose requests for executable memory are never trapped, beyond the built-in JIT/runtime list
+	wchar_t *exec_trap_jit[EXCLUSION_MAX];
 	int dump_on_api_type;
 
 	// exception logging (RtlDispatchException hook)
@@ -194,6 +196,8 @@ struct _g_config {
 	// behavioural payload extraction options
 	int unpacker;
 	int injection;
+	// trap first execution of memory made executable: 1 = requests from non-system callers, 2 = all requests
+	int exec_trap;
 
 	// should we dump each process on exit/analysis timeout?
 	int procdump;

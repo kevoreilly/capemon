@@ -451,6 +451,26 @@ void parse_config_line(char* line)
 				p = p2 + 1;
 			}
 		}
+		else if (!stricmp(key, "exec-trap-jit")) {
+			unsigned int x = 0;
+			char *p2;
+			while (x < EXCLUSION_MAX && g_config.exec_trap_jit[x])
+				x++;
+			p = value;
+			while (p && x < EXCLUSION_MAX) {
+				p2 = strchr(p, ':');
+				if (p2) {
+					*p2 = '\0';
+				}
+				if (*p) {
+					g_config.exec_trap_jit[x++] = ascii_to_unicode_dup(p);
+					DebugOutput("Added '%s' to exec-trap-jit list.\n", p);
+				}
+				if (p2 == NULL)
+					break;
+				p = p2 + 1;
+			}
+		}
 		else if (!strcmp(key, "dump-on-api-type")) {
 			g_config.dump_on_api_type = (unsigned int)strtoul(value, NULL, 0);
 		}
@@ -1359,6 +1379,13 @@ void parse_config_line(char* line)
 			else if (g_config.unpacker == 2)
 				DebugOutput("Active unpacking of payloads enabled\n");
 		}
+		else if (!stricmp(key, "exec-trap")) {
+			g_config.exec_trap = (unsigned int)strtoul(value, NULL, 10);
+			if (g_config.exec_trap == 1)
+				DebugOutput("Execute trap enabled: memory made executable from unbacked memory, the main image or DLLs beside it will be dumped on first execution\n");
+			else if (g_config.exec_trap)
+				DebugOutput("Execute trap enabled: memory made executable by any module other than JIT/runtime engines will be dumped on first execution\n");
+		}
 		else if (!stricmp(key, "injection")) { //When set to 1 this will enable CAPE's capture of injected payloads between processes
 			g_config.injection = value[0] == '1';
 			if (g_config.injection)
@@ -1925,6 +1952,11 @@ void read_config(void)
 			}
 			DebugOutput("wscript hook set enabled\n");
 		}
+	}
+
+	if (g_config.exec_trap && (g_config.firefox || g_config.iexplore || g_config.edge || g_config.chrome || g_config.msi || g_config.minhook || g_config.zerohook || g_config.tlsdump)) {
+		DebugOutput("ExecTrap: Disabled for incompatible hook set.\n");
+		g_config.exec_trap = 0;
 	}
 
 	return;
