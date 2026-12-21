@@ -117,7 +117,7 @@ static void caller_dispatch(hook_info_t *hookinfo, ULONG_PTR addr)
 		return;
 	PTRACKEDREGION TrackedRegion = NULL;
 	TrackedRegion = GetTrackedRegion((PVOID)AllocationBase);
-	if (TrackedRegion && (TrackedRegion->Caller || TrackedRegion->PagesDumped))
+	if (TrackedRegion && (TrackedRegion->Caller || (TrackedRegion->PagesDumped && (!g_config.exec_trap || TrackedRegion->DumpCount >= REGION_DUMP_LIMIT))))
 		return;
 	if (!TrackedRegion) {
 		TrackedRegion = AddTrackedRegion((PVOID)AllocationBase, 0);
@@ -454,7 +454,7 @@ int WINAPI enter_hook(hook_t *h, ULONG_PTR sp, ULONG_PTR ebp_or_rip)
 
 	hookinfo = hook_info();
 
-	if ((g_config.debugger || g_config.cpu_emulate_mask || g_config.nop_rdtscp) && hookinfo->disable_count > 0 && h->new_func == &New_RtlDispatchException)
+	if ((g_config.debugger || g_config.cpu_emulate_mask || g_config.nop_rdtscp || g_config.exec_trap) && hookinfo->disable_count > 0 && h->new_func == &New_RtlDispatchException)
 		return 1;
 
 	if ((hookinfo->disable_count < 1) && (h->allow_hook_recursion || force_hook_thread_func(h->funcname) || (!__called_by_hook(sp, ebp_or_rip) /*&& !is_ignored_thread(GetCurrentThreadId())*/))) {
