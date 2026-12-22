@@ -1367,7 +1367,7 @@ void ProcessTrackedRegion(PTRACKEDREGION TrackedRegion)
 
 	if (MappedModule)
 	{
-		if (is_in_dll_range((ULONG_PTR)Address))
+		if (is_in_dll_range((ULONG_PTR)Address) && VerifyCodeSection(GetAllocationBase(Address), TranslatePathFromDeviceToLetterW(ModulePath)))
 		{
 			DebugOutput("ProcessTrackedRegion: Region at 0x%p mapped as %ws is in known range, skipping", Address, ModulePath);
 			return;

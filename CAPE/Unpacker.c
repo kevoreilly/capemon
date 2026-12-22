@@ -18,6 +18,7 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 //#define DEBUG_COMMENTS
 
 #include <windows.h>
+#include <psapi.h>
 #include "CAPE.h"
 #include "Debugger.h"
 #include "Unpacker.h"
@@ -192,7 +193,6 @@ void AllocationHandler(PVOID BaseAddress, SIZE_T RegionSize, ULONG AllocationTyp
 void ProtectionHandler(PVOID Address, ULONG Protect, PULONG OldProtect)
 //**************************************************************************************
 {
-	BOOL NewRegion = FALSE;
 	PTRACKEDREGION TrackedRegion = NULL;
 
 	if (!Address)
@@ -204,7 +204,10 @@ void ProtectionHandler(PVOID Address, ULONG Protect, PULONG OldProtect)
 	if (!(Protect & EXECUTABLE_FLAGS) && !((Address == ImageBase || Address == GetModuleHandle(NULL)) && Protect == PAGE_READONLY))
 		return;
 
-	if (is_in_dll_range((ULONG_PTR)Address))
+	wchar_t ModulePath[MAX_PATH];
+	BOOL MappedModule = GetMappedFileNameW(GetCurrentProcess(), Address, ModulePath, MAX_PATH);
+
+	if (MappedModule && is_in_dll_range((ULONG_PTR)Address) && VerifyCodeSection(GetAllocationBase(Address), TranslatePathFromDeviceToLetterW(ModulePath)))
 		return;
 
 	hook_disable();
@@ -219,7 +222,7 @@ void ProtectionHandler(PVOID Address, ULONG Protect, PULONG OldProtect)
 		else
 			DebugOutput("ProtectionHandler: Adding region at 0x%p to tracked regions.\n", Address);
 		TrackedRegion = AddTrackedRegion(Address, Protect);
-		NewRegion = TRUE;
+		TrackedRegion->CanDump = TRUE;
 	}
 #ifdef DEBUG_COMMENTS
 	else
