@@ -645,6 +645,47 @@ BOOL SyscallBreakpointHandler(struct _EXCEPTION_POINTERS* ExceptionInfo)
 	return TRUE;
 }
 
+#define DR6_BREAKPOINT_MASK	0xF
+#define DR6_SINGLE_STEP		0x4000
+
+//**************************************************************************************
+static PDWORD_PTR ContextDebugRegister(PCONTEXT Context, unsigned int Register)
+//**************************************************************************************
+{
+	switch (Register)
+	{
+		case 0: return (PDWORD_PTR)&Context->Dr0;
+		case 1: return (PDWORD_PTR)&Context->Dr1;
+		case 2: return (PDWORD_PTR)&Context->Dr2;
+		default: return (PDWORD_PTR)&Context->Dr3;
+	}
+}
+
+//**************************************************************************************
+static BOOL OwnsDebugRegister(PTHREADBREAKPOINTS ThreadBreakpoints, PCONTEXT Context, unsigned int Register)
+//**************************************************************************************
+{
+	return ThreadBreakpoints && ThreadBreakpoints->BreakpointInfo[Register].Address &&
+		(DWORD_PTR)ThreadBreakpoints->BreakpointInfo[Register].Address == *ContextDebugRegister(Context, Register);
+}
+
+//**************************************************************************************
+void ContextProtectThreadBreakpoints(PCONTEXT Context, PTHREADBREAKPOINTS ThreadBreakpoints)
+//**************************************************************************************
+{
+	// Put back our own breakpoints in a context the sample is about to load, leaving
+	// the debug registers we do not use as the sample set them
+	if (!ThreadBreakpoints || (Context->ContextFlags & CONTEXT_DEBUG_REGISTERS) != CONTEXT_DEBUG_REGISTERS)
+		return;
+
+	for (unsigned int Register = 0; Register < NUMBER_OF_DEBUG_REGISTERS; Register++)
+	{
+		PBREAKPOINTINFO Info = &ThreadBreakpoints->BreakpointInfo[Register];
+		if (Info->Address && !OwnsDebugRegister(ThreadBreakpoints, Context, Register))
+			ContextSetThreadBreakpointEx(Context, Register, Info->Size, Info->Address, Info->Type, Info->HitCount, Info->Callback, TRUE);
+	}
+}
+
 //**************************************************************************************
 BOOL CAPEExceptionDispatcher(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Context)
 //**************************************************************************************
@@ -669,10 +710,21 @@ LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo)
 		PTEB teb = (PTEB)NtCurrentTeb();
 		DWORD saved_error = teb->LastErrorValue;
 
-		// Test Dr6 to see if this is a breakpoint
+		// Dr6 is sticky and the sample may use the debug registers too: a breakpoint is only ours
+		// if this thread has one registered at the address the register holds
+		PTHREADBREAKPOINTS RegisteredBreakpoints = GetThreadBreakpoints(CurrentThreadId);
 		for (bp = 0; bp < NUMBER_OF_DEBUG_REGISTERS; bp++)
-			if (ExceptionInfo->ContextRecord->Dr6 & (DWORD_PTR)(1 << bp))
+			if ((ExceptionInfo->ContextRecord->Dr6 & (DWORD_PTR)(1 << bp)) && OwnsDebugRegister(RegisteredBreakpoints, ExceptionInfo->ContextRecord, bp))
 				break;
+
+		if (bp == NUMBER_OF_DEBUG_REGISTERS && (ExceptionInfo->ContextRecord->Dr6 & DR6_BREAKPOINT_MASK) && !(ExceptionInfo->ContextRecord->Dr6 & DR6_SINGLE_STEP))
+		{
+#ifdef DEBUG_COMMENTS
+			DebugOutput("CAPEExceptionFilter: hardware breakpoint not internal, ignoring: 0x%p\n", ExceptionInfo->ExceptionRecord->ExceptionAddress);
+#endif
+			teb->LastErrorValue = saved_error;
+			return EXCEPTION_CONTINUE_SEARCH;
+		}
 
 		// If not it's a single-step
 		if (bp == NUMBER_OF_DEBUG_REGISTERS)
@@ -733,42 +785,6 @@ LONG WINAPI CAPEExceptionFilter(struct _EXCEPTION_POINTERS* ExceptionInfo)
 			DebugOutput("CAPEExceptionFilter: Can't get BreakpointInfo for thread %d\n", CurrentThreadId);
 			teb->LastErrorValue = saved_error;
 			return EXCEPTION_CONTINUE_EXECUTION;
-		}
-
-		if (bp == 0 && ((DWORD_PTR)pBreakpointInfo->Address != ExceptionInfo->ContextRecord->Dr0))
-		{
-			if (pBreakpointInfo->Address)
-				DebugOutput("CAPEExceptionFilter: Anomaly detected! bp0 address 0x%p different to internal breakpoint 0x%p\n", ExceptionInfo->ContextRecord->Dr0, pBreakpointInfo->Address);
-			else
-				DebugOutput("CAPEExceptionFilter: breakpoint %d not internal, ignoring: 0x%p\n", bp, ExceptionInfo->ExceptionRecord->ExceptionAddress);
-			return EXCEPTION_CONTINUE_SEARCH;
-		}
-
-		if (bp == 1 && ((DWORD_PTR)pBreakpointInfo->Address != ExceptionInfo->ContextRecord->Dr1))
-		{
-			if (pBreakpointInfo->Address)
-				DebugOutput("CAPEExceptionFilter: Anomaly detected! bp1 address 0x%p different to internal breakpoint 0x%p\n", ExceptionInfo->ContextRecord->Dr1, pBreakpointInfo->Address);
-			else
-				DebugOutput("CAPEExceptionFilter: breakpoint %d not internal, ignoring: 0x%p\n", bp, ExceptionInfo->ExceptionRecord->ExceptionAddress);
-			return EXCEPTION_CONTINUE_SEARCH;
-		}
-
-		if (bp == 2 && ((DWORD_PTR)pBreakpointInfo->Address != ExceptionInfo->ContextRecord->Dr2))
-		{
-			if (pBreakpointInfo->Address)
-				DebugOutput("CAPEExceptionFilter: Anomaly detected! bp2 address 0x%p different to internal breakpoint 0x%p\n", ExceptionInfo->ContextRecord->Dr2, pBreakpointInfo->Address);
-			else
-				DebugOutput("CAPEExceptionFilter: breakpoint %d not internal, ignoring: 0x%p\n", bp, ExceptionInfo->ExceptionRecord->ExceptionAddress);
-			return EXCEPTION_CONTINUE_SEARCH;
-		}
-
-		if (bp == 3 && ((DWORD_PTR)pBreakpointInfo->Address != ExceptionInfo->ContextRecord->Dr3))
-		{
-			if (pBreakpointInfo->Address)
-				DebugOutput("CAPEExceptionFilter: Anomaly detected! bp3 address 0x%p different to internal breakpoint 0x%p\n", ExceptionInfo->ContextRecord->Dr3, pBreakpointInfo->Address);
-			else
-				DebugOutput("CAPEExceptionFilter: breakpoint %d not internal, ignoring: 0x%p\n", bp, ExceptionInfo->ExceptionRecord->ExceptionAddress);
-			return EXCEPTION_CONTINUE_SEARCH;
 		}
 
 		if (pBreakpointInfo->HitCount)
@@ -2877,21 +2893,9 @@ void NtContinueHandler(PCONTEXT ThreadContext)
 		DWORD ThreadId = GetCurrentThreadId();
 		PTHREADBREAKPOINTS ThreadBreakpoints = GetThreadBreakpoints(ThreadId);
 
-		if (ThreadBreakpoints &&
-		(
-			ThreadContext->Dr0 != (DWORD64)ThreadBreakpoints->BreakpointInfo[0].Address ||
-			ThreadContext->Dr1 != (DWORD64)ThreadBreakpoints->BreakpointInfo[1].Address ||
-			ThreadContext->Dr2 != (DWORD64)ThreadBreakpoints->BreakpointInfo[2].Address ||
-			ThreadContext->Dr3 != (DWORD64)ThreadBreakpoints->BreakpointInfo[3].Address)
-		)
-		{
-#ifdef DEBUG_COMMENTS
-			DebugOutput("NtContinue(Ex) handler: restoring breakpoints for thread %d.\n", ThreadId);
-#endif
-			ContextSetThreadBreakpointsEx(ThreadContext, ThreadBreakpoints, TRUE);
-		}
+		ContextProtectThreadBreakpoints(ThreadContext, ThreadBreakpoints);
 
-		if (BreakOnNtContinue) {
+		if (BreakOnNtContinue && ThreadBreakpoints) {
 			BreakOnNtContinue = FALSE;
 			for (unsigned int Register = 0; Register < NUMBER_OF_DEBUG_REGISTERS; Register++) {
 				if (!ThreadBreakpoints->BreakpointInfo[Register].Address) {

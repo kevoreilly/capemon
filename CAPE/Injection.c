@@ -583,7 +583,7 @@ __declspec(noinline) void SetThreadContextHandler(HANDLE ThreadHandle, CONTEXT *
 			{
 				if (Tid == GetCurrentThreadId())
 					DebugOutput("SetThreadContextHandler: Protecting breakpoints for thread %d: 0x%p, 0x%p, 0x%p, 0x%p.\n", Tid, ThreadBreakpoints->BreakpointInfo[0].Address, ThreadBreakpoints->BreakpointInfo[1].Address, ThreadBreakpoints->BreakpointInfo[2].Address, ThreadBreakpoints->BreakpointInfo[3].Address);
-				ContextSetThreadBreakpointsEx(Context, ThreadBreakpoints, TRUE);
+				ContextProtectThreadBreakpoints(Context, ThreadBreakpoints);
 			}
 		}
 #ifdef DEBUG_COMMENTS
