@@ -315,6 +315,7 @@ typedef enum _SYSTEM_INFORMATION_CLASS {
 	SystemFileCacheInformation,
 	SystemInterruptInformation = 23,
 	SystemExceptionInformation = 33,
+	SystemFirmwareTableInformation = 76,
 	SystemHypervisorDetailInformation = 159,
 	SystemCodeIntegrityPolicyInformation = 164
 } SYSTEM_INFORMATION_CLASS, *PSYSTEM_INFORMATION_CLASS;

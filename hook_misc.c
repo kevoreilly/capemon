@@ -918,6 +918,132 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueryInformationProcess,
 	return ret;
 }
 
+#ifndef STATUS_BUFFER_TOO_SMALL
+#define STATUS_BUFFER_TOO_SMALL ((NTSTATUS)0xC0000023L)
+#endif
+#define SMBIOS_PROVIDER			0x52534D42	// 'RSMB'
+#define SMBIOS_MEMORY_DEVICE	17
+#define SMBIOS_END_OF_TABLE		127
+#define SMBIOS_MEMORY_DEVICE_LENGTH	0x1B	// up to PartNumber (SMBIOS 2.3)
+
+typedef struct _FIRMWARE_TABLE_INFORMATION {
+	ULONG ProviderSignature;
+	ULONG Action;
+	ULONG TableID;
+	ULONG TableBufferLength;
+	UCHAR TableBuffer[ANYSIZE_ARRAY];
+} FIRMWARE_TABLE_INFORMATION, *PFIRMWARE_TABLE_INFORMATION;
+
+typedef struct _RAW_SMBIOS_DATA {
+	BYTE Used20CallingMethod;
+	BYTE MajorVersion;
+	BYTE MinorVersion;
+	BYTE DmiRevision;
+	DWORD Length;
+	BYTE Table[ANYSIZE_ARRAY];
+} RAW_SMBIOS_DATA, *PRAW_SMBIOS_DATA;
+
+// Copy an SMBIOS table giving populated memory devices the speed, manufacturer, serial and part number that every
+// physical module reports: hypervisors leave them out. Returns the new length, 0 if the table is malformed.
+static DWORD FillMemoryDevices(PBYTE Out, DWORD OutSize, const BYTE *In, DWORD InSize)
+{
+	static const char *Strings[] = { "Samsung", "03A1C7E5", "M378A5244CB0-CTD" };
+	static const BYTE Fields[] = { 0x17, 0x18, 0x1A };	// Manufacturer, SerialNumber, PartNumber
+	DWORD i = 0, o = 0;
+
+	while (i + 4 <= InSize) {
+		BYTE Type = In[i], Length = In[i + 1];
+		DWORD End = i + Length;
+		BYTE Count = 0;
+
+		if (Length < 4)
+			return 0;
+		while (End + 1 < InSize && (In[End] || In[End + 1])) {
+			if (!In[End])
+				Count++;
+			End++;
+		}
+		if (End + 1 >= InSize)
+			return 0;
+		if (End > i + Length)
+			Count++;
+		// room for this structure, its strings and the ones we may add
+		if (o + (End - i) + 128 > OutSize)
+			return 0;
+
+		PBYTE Device = Out + o;
+		memcpy(Device, In + i, Length);
+		o += Length;
+		BOOL Populated = Type == SMBIOS_MEMORY_DEVICE && Length >= 0x15 && *(PWORD)(Device + 0x0C);
+		if (Populated && Length < SMBIOS_MEMORY_DEVICE_LENGTH) {
+			memset(Out + o, 0, SMBIOS_MEMORY_DEVICE_LENGTH - Length);
+			o += SMBIOS_MEMORY_DEVICE_LENGTH - Length;
+			Device[1] = SMBIOS_MEMORY_DEVICE_LENGTH;
+		}
+		if (End > i + Length) {
+			memcpy(Out + o, In + i + Length, End - (i + Length));
+			o += End - (i + Length);
+			Out[o++] = 0;
+		}
+		if (Populated) {
+			if (!*(PWORD)(Device + 0x15))
+				*(PWORD)(Device + 0x15) = 2666;
+			for (unsigned int f = 0; f < ARRAYSIZE(Fields); f++) {
+				if (Device[Fields[f]])
+					continue;
+				size_t Size = strlen(Strings[f]) + 1;
+				memcpy(Out + o, Strings[f], Size);
+				o += (DWORD)Size;
+				Device[Fields[f]] = ++Count;
+			}
+		}
+		if (!Count)
+			Out[o++] = 0;
+		Out[o++] = 0;
+		i = End + 2;
+		if (Type == SMBIOS_END_OF_TABLE)
+			break;
+	}
+
+	return o;
+}
+
+typedef NTSTATUS (WINAPI *NtQuerySystemInformation_t)(ULONG, PVOID, ULONG, PULONG);
+
+// The raw SMBIOS table as the sample should see it, NULL to use the real one. To be freed by the caller.
+static PRAW_SMBIOS_DATA GetSpoofedSmbios(NtQuerySystemInformation_t Query, PULONG Size)
+{
+	const ULONG BufferSize = 0x20000;
+	PRAW_SMBIOS_DATA Spoofed = NULL;
+	PFIRMWARE_TABLE_INFORMATION Info = Query ? calloc(1, BufferSize) : NULL;
+
+	if (!Info)
+		return NULL;
+	Info->ProviderSignature = SMBIOS_PROVIDER;
+	Info->Action = 1;	// SystemFirmwareTable_Get
+	Info->TableBufferLength = BufferSize - FIELD_OFFSET(FIRMWARE_TABLE_INFORMATION, TableBuffer);
+
+	ULONG ReturnLength = 0;
+	NTSTATUS Status = Query(SystemFirmwareTableInformation, Info, BufferSize, &ReturnLength);
+	PRAW_SMBIOS_DATA Raw = (PRAW_SMBIOS_DATA)Info->TableBuffer;
+
+	if (NT_SUCCESS(Status) && Info->TableBufferLength > FIELD_OFFSET(RAW_SMBIOS_DATA, Table) && Raw->Length <= Info->TableBufferLength - FIELD_OFFSET(RAW_SMBIOS_DATA, Table)) {
+		DWORD OutSize = Raw->Length + 0x4000;
+		Spoofed = calloc(1, FIELD_OFFSET(RAW_SMBIOS_DATA, Table) + OutSize);
+		if (Spoofed) {
+			memcpy(Spoofed, Raw, FIELD_OFFSET(RAW_SMBIOS_DATA, Table));
+			Spoofed->Length = FillMemoryDevices(Spoofed->Table, OutSize, Raw->Table, Raw->Length);
+			*Size = FIELD_OFFSET(RAW_SMBIOS_DATA, Table) + Spoofed->Length;
+			if (!Spoofed->Length) {
+				free(Spoofed);
+				Spoofed = NULL;
+			}
+		}
+	}
+	free(Info);
+	return Spoofed;
+}
+
 HOOKDEF(NTSTATUS, WINAPI, NtQuerySystemInformation,
 	_In_ ULONG SystemInformationClass,
 	_Inout_ PVOID SystemInformation,
@@ -928,6 +1054,27 @@ HOOKDEF(NTSTATUS, WINAPI, NtQuerySystemInformation,
 	char *buf;
 	lasterror_t lasterror;
 	ENSURE_ULONG(ReturnLength);
+
+	if (!g_config.no_stealth && SystemInformationClass == SystemFirmwareTableInformation && SystemInformation &&
+		SystemInformationLength >= FIELD_OFFSET(FIRMWARE_TABLE_INFORMATION, TableBuffer)) {
+		PFIRMWARE_TABLE_INFORMATION Info = (PFIRMWARE_TABLE_INFORMATION)SystemInformation;
+		ULONG Size = 0;
+		PRAW_SMBIOS_DATA Smbios = NULL;
+		if (Info->ProviderSignature == SMBIOS_PROVIDER && Info->Action == 1)
+			Smbios = GetSpoofedSmbios((NtQuerySystemInformation_t)Old_NtQuerySystemInformation, &Size);
+		if (Smbios) {
+			ret = STATUS_BUFFER_TOO_SMALL;
+			if (SystemInformationLength - FIELD_OFFSET(FIRMWARE_TABLE_INFORMATION, TableBuffer) >= Size) {
+				memcpy(Info->TableBuffer, Smbios, Size);
+				ret = STATUS_SUCCESS;
+			}
+			Info->TableBufferLength = Size;
+			*ReturnLength = FIELD_OFFSET(FIRMWARE_TABLE_INFORMATION, TableBuffer) + Size;
+			free(Smbios);
+			LOQ_ntstatus("misc", "i", "SystemInformationClass", SystemInformationClass);
+			return ret;
+		}
+	}
 
 	if (SystemInformationClass != SystemProcessInformation || SystemInformation == NULL) {
 normal_call:
@@ -2255,6 +2402,18 @@ HOOKDEF(UINT, WINAPI, GetSystemFirmwareTable,
 
 	UINT ret = Old_GetSystemFirmwareTable(FirmwareTableProviderSignature, FirmwareTableID, FirmwareTableBuffer, BufferSize);
 	LOQ_void("misc", "");
+
+	if (!g_config.no_stealth && ret > 0 && FirmwareTableProviderSignature == SMBIOS_PROVIDER) {
+		// kernel32 gets the table through NtQuerySystemInformation, not hooked for nested calls
+		ULONG Size = 0;
+		PRAW_SMBIOS_DATA Smbios = GetSpoofedSmbios((NtQuerySystemInformation_t)Old_NtQuerySystemInformation, &Size);
+		if (Smbios) {
+			if (FirmwareTableBuffer && BufferSize >= Size)
+				memcpy(FirmwareTableBuffer, Smbios, Size);
+			free(Smbios);
+			ret = Size;
+		}
+	}
 
 	if (ret > 0 && FirmwareTableBuffer && BufferSize >= ret) {
 		PBYTE buf = (PBYTE)FirmwareTableBuffer;
