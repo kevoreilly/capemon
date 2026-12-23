@@ -673,29 +673,41 @@ HOOKDEF(BOOL, WINAPI, GetComputerNameW,
 	return ret;
 }
 
+// A standalone machine has no DNS domain, which some samples take for a sandbox. Give them a common
+// one, picked from the computer name so that every process of the analysis sees the same domain.
+static const wchar_t* fake_dns_domain(const wchar_t* computername)
+{
+	static const wchar_t* domains[] = {
+		L"corp.local", L"ad.local", L"office.local", L"domain.local",
+		L"corp.lan", L"office.lan", L"hq.local", L"intranet.local",
+		L"ad.internal", L"corp.internal", L"company.local", L"internal.lan"
+	};
+	DWORD hash = 5381;
+
+	while (*computername)
+		hash = hash * 33 + *computername++;
+	return domains[hash % ARRAYSIZE(domains)];
+}
+
 HOOKDEF(BOOL, WINAPI, GetComputerNameExW,
 	__in	int NameType,
 	__out	LPWSTR lpBuffer,
 	__out	LPDWORD nSize
 ) {
-	const wchar_t* ComputerNames[ComputerNameMax] = {
-		L"NETBIOS",
-		L"hostname",
-		L"domain",
-		L"fully.qualified.name",
-		L"PHYSICAL-NETBIOS",
-		L"physical-hostname",
-		L"physical-domain",
-		L"physical.fqdn"
-	};
 	DWORD bufsize = 0;
 	if (nSize && *nSize)
 		bufsize = *nSize;
 	BOOL ret = Old_GetComputerNameExW(NameType, lpBuffer, nSize);
-	if (!g_config.no_stealth && ret && nSize && !*nSize && NameType >= 0 && NameType < ComputerNameMax && wcslen(ComputerNames[NameType]) < bufsize) {
-		bufsize = (DWORD)wcslen(ComputerNames[NameType]);
-		wcsncpy(lpBuffer, ComputerNames[NameType], bufsize + 1);
-		*nSize = bufsize;
+	if (!g_config.no_stealth && ret && nSize && !*nSize && (NameType == ComputerNameDnsDomain || NameType == ComputerNamePhysicalDnsDomain)) {
+		wchar_t computername[MAX_COMPUTERNAME_LENGTH + 1] = { 0 };
+		DWORD length = ARRAYSIZE(computername);
+		Old_GetComputerNameExW(ComputerNameNetBIOS, computername, &length);
+		const wchar_t* domain = fake_dns_domain(computername);
+		length = (DWORD)wcslen(domain);
+		if (length < bufsize) {
+			wcsncpy(lpBuffer, domain, length + 1);
+			*nSize = length;
+		}
 	}
 	LOQ_bool("misc", "u", "ComputerName", lpBuffer);
 	return ret;
