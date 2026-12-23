@@ -134,6 +134,7 @@ BOOL ContextSetThreadBreakpoint(PCONTEXT Context, int Register, int Size, LPVOID
 BOOL ContextSetThreadBreakpointEx(PCONTEXT Context, int Register, int Size, LPVOID Address, DWORD Type, unsigned int HitCount, PVOID Callback, BOOL NoSetThreadContext);
 BOOL ContextSetThreadBreakpoints(PCONTEXT ThreadContext, PTHREADBREAKPOINTS ThreadBreakpoints);
 BOOL ContextSetThreadBreakpointsEx(PCONTEXT ThreadContext, PTHREADBREAKPOINTS ThreadBreakpoints, BOOL NoSetThreadContext);
+void ContextProtectThreadBreakpoints(PCONTEXT Context, PTHREADBREAKPOINTS ThreadBreakpoints);
 BOOL ContextSetBreakpoint(PCONTEXT Context, int Register, int Size, LPVOID ddress, DWORD Type, unsigned int HitCount, PVOID Callback);
 BOOL ContextSetNextAvailableBreakpoint(PCONTEXT Context, int* Register, int Size, LPVOID Address, DWORD Type, unsigned int HitCount, PVOID Callback);
 BOOL SetNextAvailableBreakpoint(DWORD ThreadId, int* Register, int Size, LPVOID Address, DWORD Type, unsigned int HitCount, PVOID Callback);
