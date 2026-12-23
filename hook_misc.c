@@ -1039,7 +1039,7 @@ static PRAW_SMBIOS_DATA GetSpoofedSmbios(NtQuerySystemInformation_t Query, PULON
 	NTSTATUS Status = Query(SystemFirmwareTableInformation, Info, BufferSize, &ReturnLength);
 	PRAW_SMBIOS_DATA Raw = (PRAW_SMBIOS_DATA)Info->TableBuffer;
 
-	if (NT_SUCCESS(Status) && Info->TableBufferLength > FIELD_OFFSET(RAW_SMBIOS_DATA, Table) && Raw->Length <= Info->TableBufferLength - FIELD_OFFSET(RAW_SMBIOS_DATA, Table)) {
+	if (NT_SUCCESS(Status) && Info->TableBufferLength > (ULONG)FIELD_OFFSET(RAW_SMBIOS_DATA, Table) && Raw->Length <= Info->TableBufferLength - FIELD_OFFSET(RAW_SMBIOS_DATA, Table)) {
 		DWORD OutSize = Raw->Length + 0x4000;
 		Spoofed = calloc(1, FIELD_OFFSET(RAW_SMBIOS_DATA, Table) + OutSize);
 		if (Spoofed) {
@@ -1068,7 +1068,7 @@ HOOKDEF(NTSTATUS, WINAPI, NtQuerySystemInformation,
 	ENSURE_ULONG(ReturnLength);
 
 	if (!g_config.no_stealth && SystemInformationClass == SystemFirmwareTableInformation && SystemInformation &&
-		SystemInformationLength >= FIELD_OFFSET(FIRMWARE_TABLE_INFORMATION, TableBuffer)) {
+		SystemInformationLength >= (ULONG)FIELD_OFFSET(FIRMWARE_TABLE_INFORMATION, TableBuffer)) {
 		PFIRMWARE_TABLE_INFORMATION Info = (PFIRMWARE_TABLE_INFORMATION)SystemInformation;
 		ULONG Size = 0;
 		PRAW_SMBIOS_DATA Smbios = NULL;
