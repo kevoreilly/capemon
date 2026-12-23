@@ -216,7 +216,9 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="alloc.c" />
-    <ClCompile Include="CAPE\AmsiDumper.cpp" />
+    <ClCompile Include="CAPE\AmsiDumper.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="CAPE\CAPE.c" />
     <ClCompile Include="CAPE\Debugger.c" />
     <ClCompile Include="CAPE\Emulator.c" />
@@ -224,18 +226,42 @@
     <ClCompile Include="CAPE\Injection.c" />
     <ClCompile Include="CAPE\InstrCallback.c" />
     <ClCompile Include="CAPE\Output.c" />
-    <ClCompile Include="CAPE\ScyllaHarness.cpp" />
-    <ClCompile Include="CAPE\Scylla\ApiReader.cpp" />
-    <ClCompile Include="CAPE\Scylla\DeviceNameResolver.cpp" />
-    <ClCompile Include="CAPE\Scylla\IATReferenceScan.cpp" />
-    <ClCompile Include="CAPE\Scylla\IATSearch.cpp" />
-    <ClCompile Include="CAPE\Scylla\ImportRebuilder.cpp" />
-    <ClCompile Include="CAPE\Scylla\ImportsHandling.cpp" />
-    <ClCompile Include="CAPE\Scylla\NativeWinApi.cpp" />
-    <ClCompile Include="CAPE\Scylla\PeParser.cpp" />
-    <ClCompile Include="CAPE\Scylla\ProcessAccessHelp.cpp" />
-    <ClCompile Include="CAPE\Scylla\StringConversion.cpp" />
-    <ClCompile Include="CAPE\Scylla\SystemInformation.cpp" />
+    <ClCompile Include="CAPE\ScyllaHarness.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\ApiReader.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\DeviceNameResolver.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\IATReferenceScan.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\IATSearch.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\ImportRebuilder.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\ImportsHandling.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\NativeWinApi.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\PeParser.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\ProcessAccessHelp.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\StringConversion.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="CAPE\Scylla\SystemInformation.cpp">
+      <AdditionalOptions>/Zc:threadSafeInit- %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="CAPE\Solo.c" />
     <ClCompile Include="CAPE\Trace.c" />
     <ClCompile Include="CAPE\Unpacker.c" />
