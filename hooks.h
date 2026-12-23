@@ -922,6 +922,101 @@ HOOKDEF(int, WINAPI, MessageBoxTimeoutW,
 );
 
 //
+// GDI+ Graphics Hooks
+//
+
+/*
+ * Minimal GDI+ Flat API declarations. These avoid including the C++-oriented
+ * gdiplus.h header while preserving the ABI needed by the hooks.
+ */
+typedef int GpStatus;
+typedef struct GpImage GpImage;
+typedef struct GpBitmap GpBitmap;
+
+typedef struct _GpRect {
+	INT X;
+	INT Y;
+	INT Width;
+	INT Height;
+} GpRect;
+
+typedef struct _GpBitmapData {
+	UINT Width;
+	UINT Height;
+	INT Stride;
+	INT PixelFormat;
+	VOID *Scan0;
+	UINT_PTR Reserved;
+} GpBitmapData;
+
+HOOKDEF(GpStatus, WINAPI, GdipCreateBitmapFromFile,
+	_In_ const WCHAR *filename,
+	_Out_ GpBitmap **bitmap
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipCreateBitmapFromFileICM,
+	_In_ const WCHAR *filename,
+	_Out_ GpBitmap **bitmap
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipLoadImageFromFile,
+	_In_ const WCHAR *filename,
+	_Out_ GpImage **image
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipLoadImageFromFileICM,
+	_In_ const WCHAR *filename,
+	_Out_ GpImage **image
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipCreateBitmapFromStream,
+	_In_ void *stream,
+	_Out_ GpBitmap **bitmap
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipLoadImageFromStream,
+	_In_ void *stream,
+	_Out_ GpImage **image
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipCreateBitmapFromHBITMAP,
+	_In_ HBITMAP hbm,
+	_In_opt_ HPALETTE hpal,
+	_Out_ GpBitmap **bitmap
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipCreateBitmapFromScan0,
+	_In_ INT width,
+	_In_ INT height,
+	_In_ INT stride,
+	_In_ INT format,
+	_In_opt_ BYTE *scan0,
+	_Out_ GpBitmap **bitmap
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipBitmapLockBits,
+	_In_ GpBitmap *bitmap,
+	_In_opt_ const GpRect *rect,
+	_In_ UINT flags,
+	_In_ INT format,
+	_Out_ GpBitmapData *lockedBitmapData
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipSaveImageToFile,
+	_In_ GpImage *image,
+	_In_ const WCHAR *filename,
+	_In_ const CLSID *clsidEncoder,
+	_In_opt_ const void *encoderParams
+);
+
+HOOKDEF(GpStatus, WINAPI, GdipSaveImageToStream,
+	_In_ GpImage *image,
+	_In_ void *stream,
+	_In_ const CLSID *clsidEncoder,
+	_In_opt_ const void *encoderParams
+);
+
+//
 // Sync Hooks
 //
 
