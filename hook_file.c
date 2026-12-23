@@ -1028,11 +1028,191 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueryVolumeInformationFile,
 	return ret;
 }
 
+static lookup_t g_users_find_handles;
+static volatile LONG g_users_find_handles_lock;
+
+static void users_find_handles_lock(void)
+{
+	while (InterlockedCompareExchange(&g_users_find_handles_lock, 1, 0) != 0)
+		YieldProcessor();
+}
+
+static void users_find_handles_unlock(void)
+{
+	InterlockedExchange(&g_users_find_handles_lock, 0);
+}
+
+static void track_users_find_handle(HANDLE hFindFile)
+{
+	users_find_handles_lock();
+	if (!lookup_get(&g_users_find_handles, (ULONG_PTR)hFindFile, NULL))
+		lookup_add(&g_users_find_handles, (ULONG_PTR)hFindFile, 0);
+	users_find_handles_unlock();
+}
+
+static void untrack_users_find_handle(HANDLE hFindFile)
+{
+	users_find_handles_lock();
+	if (lookup_get(&g_users_find_handles, (ULONG_PTR)hFindFile, NULL))
+		lookup_del(&g_users_find_handles, (ULONG_PTR)hFindFile);
+	users_find_handles_unlock();
+}
+
+static BOOL is_users_find_handle(HANDLE hFindFile)
+{
+	BOOL tracked;
+
+	if (g_users_find_handles.root == NULL)
+		return FALSE;
+
+	users_find_handles_lock();
+	tracked = lookup_get(&g_users_find_handles, (ULONG_PTR)hFindFile, NULL) != NULL;
+	users_find_handles_unlock();
+	return tracked;
+}
+
+static BOOL get_userprofile_parts(wchar_t *parent_dir, size_t parent_cap, wchar_t *profile_name, size_t name_cap)
+{
+	wchar_t profile[MAX_PATH];
+	DWORD length = GetEnvironmentVariableW(L"USERPROFILE", profile, ARRAYSIZE(profile));
+	const wchar_t *slash;
+	size_t len;
+
+	if (!length || length >= ARRAYSIZE(profile))
+		return FALSE;
+	while (length > 0 && profile[length - 1] == L'\\')
+		profile[--length] = L'\0';
+	slash = wcsrchr(profile, L'\\');
+	if (!slash || !slash[1])
+		return FALSE;
+	len = (size_t)(slash - profile);
+	if (len == 2 && profile[1] == L':')
+		len = 3;
+	if (len >= parent_cap || wcslen(slash + 1) >= name_cap)
+		return FALSE;
+	memcpy(parent_dir, profile, len * sizeof(wchar_t));
+	parent_dir[len] = L'\0';
+	wcscpy(profile_name, slash + 1);
+	return TRUE;
+}
+
+static BOOL is_users_dir_query_w(const wchar_t *lpFileName)
+{
+	wchar_t parent_dir[MAX_PATH];
+	wchar_t profile_name[MAX_PATH];
+	wchar_t full[MAX_PATH_PLUS_TOLERANCE];
+	const wchar_t *norm = full;
+	const wchar_t *slash;
+	size_t dir_len, parent_len;
+	lasterror_t lasterror;
+	DWORD full_len;
+
+	if (!lpFileName || !lpFileName[0])
+		return FALSE;
+
+	get_lasterrors(&lasterror);
+
+	if (!get_userprofile_parts(parent_dir, ARRAYSIZE(parent_dir), profile_name, ARRAYSIZE(profile_name))) {
+		set_lasterrors(&lasterror);
+		return FALSE;
+	}
+
+	full_len = GetFullPathNameW(lpFileName, ARRAYSIZE(full), full, NULL);
+	set_lasterrors(&lasterror);
+
+	if (!full_len || full_len >= ARRAYSIZE(full))
+		return FALSE;
+
+	if (!wcsnicmp(norm, L"\\\\?\\UNC\\", 8))
+		return FALSE;
+	if (!wcsncmp(norm, L"\\\\?\\", 4) || !wcsncmp(norm, L"\\??\\", 4))
+		norm += 4;
+
+	slash = wcsrchr(norm, L'\\');
+	if (!slash)
+		return FALSE;
+	dir_len = (size_t)(slash - norm);
+	if (dir_len == 2 && norm[1] == L':')
+		dir_len = 3;
+
+	parent_len = wcslen(parent_dir);
+	return dir_len == parent_len && !wcsnicmp(norm, parent_dir, parent_len);
+}
+
+static BOOL is_users_dir_query_a(LPCSTR lpFileName)
+{
+	wchar_t wfilename[MAX_PATH_PLUS_TOLERANCE];
+	lasterror_t lasterror;
+	int len;
+
+	if (!lpFileName || !lpFileName[0])
+		return FALSE;
+
+	get_lasterrors(&lasterror);
+	len = MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, lpFileName, -1, wfilename, ARRAYSIZE(wfilename));
+	set_lasterrors(&lasterror);
+	if (len <= 0)
+		return FALSE;
+
+	return is_users_dir_query_w(wfilename);
+}
+
+static BOOL is_userprofile_objattr(POBJECT_ATTRIBUTES obj)
+{
+	wchar_t parent_dir[MAX_PATH];
+	wchar_t profile_name[MAX_PATH];
+	wchar_t expected[MAX_PATH_PLUS_TOLERANCE];
+	wchar_t path[MAX_PATH_PLUS_TOLERANCE];
+	wchar_t *absolutepath;
+	lasterror_t lasterror;
+	size_t parent_len, name_len;
+	BOOL need_slash;
+	BOOL match = FALSE;
+
+	if (!obj || !g_config.w_real_profile)
+		return FALSE;
+
+	get_lasterrors(&lasterror);
+	if (!get_userprofile_parts(parent_dir, ARRAYSIZE(parent_dir), profile_name, ARRAYSIZE(profile_name))) {
+		set_lasterrors(&lasterror);
+		return FALSE;
+	}
+	parent_len = wcslen(parent_dir);
+	name_len = wcslen(profile_name);
+	need_slash = parent_len > 0 && parent_dir[parent_len - 1] != L'\\';
+	if (parent_len + (need_slash ? 1 : 0) + name_len >= ARRAYSIZE(expected)) {
+		set_lasterrors(&lasterror);
+		return FALSE;
+	}
+	memcpy(expected, parent_dir, parent_len * sizeof(wchar_t));
+	if (need_slash)
+		expected[parent_len++] = L'\\';
+	memcpy(expected + parent_len, profile_name, (name_len + 1) * sizeof(wchar_t));
+
+	absolutepath = path_scratch_acquire();
+	if (absolutepath) {
+		if (path_from_object_attributes(obj, path, MAX_PATH_PLUS_TOLERANCE)) {
+			ensure_absolute_unicode_path(absolutepath, path);
+			match = !wcsicmp(absolutepath, expected);
+		}
+		path_scratch_release(absolutepath);
+	}
+	set_lasterrors(&lasterror);
+	return match;
+}
+
 HOOKDEF(NTSTATUS, WINAPI, NtQueryAttributesFile,
 	__in   POBJECT_ATTRIBUTES ObjectAttributes,
 	__out  PFILE_BASIC_INFORMATION FileInformation
 ) {
 	NTSTATUS ret = Old_NtQueryAttributesFile(ObjectAttributes, FileInformation);
+	if (!g_config.no_stealth && g_config.w_real_profile && NT_SUCCESS(ret) && ObjectAttributes && FileInformation &&
+		(FileInformation->FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ==
+			(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) &&
+		is_userprofile_objattr(ObjectAttributes))
+	{
+		FileInformation->FileAttributes &= ~FILE_ATTRIBUTE_REPARSE_POINT;
+	}
 	if (ObjectAttributes)
 		LOQ_ntstatus("filesystem", "O", "FileName", ObjectAttributes);
 	else
@@ -1045,6 +1225,13 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueryFullAttributesFile,
 	__out  PFILE_NETWORK_OPEN_INFORMATION FileInformation
 ) {
 	NTSTATUS ret = Old_NtQueryFullAttributesFile(ObjectAttributes, FileInformation);
+	if (!g_config.no_stealth && g_config.w_real_profile && NT_SUCCESS(ret) && ObjectAttributes && FileInformation &&
+		(FileInformation->FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ==
+			(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) &&
+		is_userprofile_objattr(ObjectAttributes))
+	{
+		FileInformation->FileAttributes &= ~FILE_ATTRIBUTE_REPARSE_POINT;
+	}
 	LOQ_ntstatus("filesystem", "O", "FileName", ObjectAttributes);
 	return ret;
 }
@@ -1368,6 +1555,56 @@ HOOKDEF (HANDLE, WINAPI, CreateFileTransactedW,
 	return ret;
 }
 
+// Files the sample should not see. The real profile is only left out of listings: a query for its path,
+// which GetFinalPathNameByHandle returns, has to keep working. The junction to it looks like a plain folder.
+static BOOL hide_file_common(DWORD *file_attributes, DWORD *reserved0, const wchar_t *filename, BOOL listing, BOOL in_users_dir)
+{
+	wchar_t parent_dir[MAX_PATH];
+	wchar_t profile_name[MAX_PATH];
+	lasterror_t lasterror;
+
+	if ((g_config.w_analyzer[0] && wcslen(g_config.w_analyzer) > 3 && !wcsicmp(filename, g_config.w_analyzer + 3)) ||
+		(g_config.w_results[0] && wcslen(g_config.w_results) > 3 && !wcsicmp(filename, g_config.w_results + 3)) ||
+		(g_config.w_pythonpath[0] && wcslen(g_config.w_pythonpath) > 3 && !wcsicmp(filename, g_config.w_pythonpath + 3)))
+		return TRUE;
+
+	if (!in_users_dir || !g_config.w_real_profile || !(*file_attributes & FILE_ATTRIBUTE_DIRECTORY))
+		return FALSE;
+	if (listing && !wcsicmp(filename, g_config.w_real_profile))
+		return TRUE;
+	if ((*file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) && *reserved0 == IO_REPARSE_TAG_MOUNT_POINT) {
+		get_lasterrors(&lasterror);
+		if (get_userprofile_parts(parent_dir, ARRAYSIZE(parent_dir), profile_name, ARRAYSIZE(profile_name)) &&
+			!wcsicmp(filename, profile_name))
+		{
+			*file_attributes &= ~FILE_ATTRIBUTE_REPARSE_POINT;
+			*reserved0 = 0;
+		}
+		set_lasterrors(&lasterror);
+	}
+	return FALSE;
+}
+
+static BOOL hide_file_w(PWIN32_FIND_DATAW entry, BOOL listing, BOOL in_users_dir)
+{
+	return hide_file_common(&entry->dwFileAttributes, &entry->dwReserved0, entry->cFileName, listing, in_users_dir);
+}
+
+static BOOL hide_file_a(PWIN32_FIND_DATAA entry, BOOL listing, BOOL in_users_dir)
+{
+	wchar_t wfilename[MAX_PATH];
+	lasterror_t lasterror;
+	int len;
+
+	get_lasterrors(&lasterror);
+	len = MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, entry->cFileName, -1, wfilename, ARRAYSIZE(wfilename));
+	set_lasterrors(&lasterror);
+	if (len <= 0)
+		return FALSE;
+
+	return hide_file_common(&entry->dwFileAttributes, &entry->dwReserved0, wfilename, listing, in_users_dir);
+}
+
 HOOKDEF(HANDLE, WINAPI, FindFirstFileExA,
 	__in		LPCSTR lpFileName,
 	__in		FINDEX_INFO_LEVELS fInfoLevelId,
@@ -1378,37 +1615,54 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExA,
 ) {
 	HANDLE ret = Old_FindFirstFileExA(lpFileName, fInfoLevelId,
 		lpFindFileData, fSearchOp, lpSearchFilter, dwAdditionalFlags);
+	BOOL in_users_dir = FALSE;
+	BOOL listing = lpFileName && strpbrk(lpFileName, "*?") != NULL;
 
 	if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE && lpFileName &&
-		(!_strnicmp(lpFileName, g_config.analyzer, strlen(g_config.analyzer))
-			|| !_strnicmp(lpFileName, g_config.results, strlen(g_config.results))
-			|| !_strnicmp(lpFileName, g_config.pythonpath, strlen(g_config.pythonpath)))
+		((g_config.analyzer[0] && !_strnicmp(lpFileName, g_config.analyzer, strlen(g_config.analyzer)))
+			|| (g_config.results[0] && !_strnicmp(lpFileName, g_config.results, strlen(g_config.results)))
+			|| (g_config.pythonpath[0] && !_strnicmp(lpFileName, g_config.pythonpath, strlen(g_config.pythonpath))))
 		) {
 		lasterror_t lasterror;
 
 		lasterror.Win32Error = 0x00000002;
 		lasterror.NtstatusError = 0xc000000f;
 		lasterror.Eflags = 0;
-		FindClose(ret);
+		if (Old_FindClose)
+			Old_FindClose(ret);
+		else
+			FindClose(ret);
 		set_lasterrors(&lasterror);
 		ret = INVALID_HANDLE_VALUE;
 	}
-	else if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE &&
-		(!stricmp(((PWIN32_FIND_DATAA)lpFindFileData)->cFileName, g_config.analyzer + 3) ||
-			!stricmp(((PWIN32_FIND_DATAA)lpFindFileData)->cFileName, g_config.results + 3) ||
-			!stricmp(((PWIN32_FIND_DATAA)lpFindFileData)->cFileName, g_config.pythonpath + 3)))
-	{
-		BOOL result = FindNextFileA(ret, lpFindFileData);
-		if (result == FALSE) {
-			lasterror_t lasterror;
+	else if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE) {
+		in_users_dir = g_config.w_real_profile && is_users_dir_query_a(lpFileName);
+		if (hide_file_a((PWIN32_FIND_DATAA)lpFindFileData, listing, in_users_dir)) {
+			BOOL result = Old_FindNextFileA ? Old_FindNextFileA(ret, lpFindFileData) : FindNextFileA(ret, lpFindFileData);
+			while (result && hide_file_a((PWIN32_FIND_DATAA)lpFindFileData, TRUE, in_users_dir)) {
+				result = Old_FindNextFileA ? Old_FindNextFileA(ret, lpFindFileData) : FindNextFileA(ret, lpFindFileData);
+			}
+			if (result == FALSE) {
+				lasterror_t lasterror;
 
-			lasterror.Win32Error = 0x00000002;
-			lasterror.NtstatusError = 0xc000000f;
-			lasterror.Eflags = 0;
-			FindClose(ret);
-			set_lasterrors(&lasterror);
-			ret = INVALID_HANDLE_VALUE;
+				lasterror.Win32Error = 0x00000002;
+				lasterror.NtstatusError = 0xc000000f;
+				lasterror.Eflags = 0;
+				if (Old_FindClose)
+					Old_FindClose(ret);
+				else
+					FindClose(ret);
+				set_lasterrors(&lasterror);
+				ret = INVALID_HANDLE_VALUE;
+			}
 		}
+	}
+
+	if (ret != INVALID_HANDLE_VALUE) {
+		if (in_users_dir)
+			track_users_find_handle(ret);
+		else if (g_users_find_handles.root != NULL)
+			untrack_users_find_handle(ret);
 	}
 
 
@@ -1440,37 +1694,54 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExW,
 ) {
 	HANDLE ret = Old_FindFirstFileExW(lpFileName, fInfoLevelId,
 		lpFindFileData, fSearchOp, lpSearchFilter, dwAdditionalFlags);
+	BOOL in_users_dir = FALSE;
+	BOOL listing = lpFileName && wcspbrk(lpFileName, L"*?") != NULL;
 
 	if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE && lpFileName &&
-		(!wcsnicmp(lpFileName, g_config.w_analyzer, wcslen(g_config.w_analyzer))
-			|| !wcsnicmp(lpFileName, g_config.w_results, wcslen(g_config.w_results))
-			|| !wcsnicmp(lpFileName, g_config.w_pythonpath, wcslen(g_config.w_pythonpath)))
+		((g_config.w_analyzer[0] && !wcsnicmp(lpFileName, g_config.w_analyzer, wcslen(g_config.w_analyzer)))
+			|| (g_config.w_results[0] && !wcsnicmp(lpFileName, g_config.w_results, wcslen(g_config.w_results)))
+			|| (g_config.w_pythonpath[0] && !wcsnicmp(lpFileName, g_config.w_pythonpath, wcslen(g_config.w_pythonpath))))
 	) {
 		lasterror_t lasterror;
 
 		lasterror.Win32Error = 0x00000002;
 		lasterror.NtstatusError = 0xc000000f;
 		lasterror.Eflags = 0;
-		FindClose(ret);
+		if (Old_FindClose)
+			Old_FindClose(ret);
+		else
+			FindClose(ret);
 		set_lasterrors(&lasterror);
 		ret = INVALID_HANDLE_VALUE;
 	}
-	else if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE &&
-		(!wcsicmp(((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, g_config.w_analyzer + 3) ||
-		 !wcsicmp(((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, g_config.w_results + 3) ||
-		 !wcsicmp(((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, g_config.w_pythonpath + 3)))
-	{
-		BOOL result = FindNextFileW(ret, lpFindFileData);
-		if (result == FALSE) {
-			lasterror_t lasterror;
+	else if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE) {
+		in_users_dir = g_config.w_real_profile && is_users_dir_query_w(lpFileName);
+		if (hide_file_w((PWIN32_FIND_DATAW)lpFindFileData, listing, in_users_dir)) {
+			BOOL result = Old_FindNextFileW ? Old_FindNextFileW(ret, lpFindFileData) : FindNextFileW(ret, lpFindFileData);
+			while (result && hide_file_w((PWIN32_FIND_DATAW)lpFindFileData, TRUE, in_users_dir)) {
+				result = Old_FindNextFileW ? Old_FindNextFileW(ret, lpFindFileData) : FindNextFileW(ret, lpFindFileData);
+			}
+			if (result == FALSE) {
+				lasterror_t lasterror;
 
-			lasterror.Win32Error = 0x00000002;
-			lasterror.NtstatusError = 0xc000000f;
-			lasterror.Eflags = 0;
-			FindClose(ret);
-			set_lasterrors(&lasterror);
-			ret = INVALID_HANDLE_VALUE;
+				lasterror.Win32Error = 0x00000002;
+				lasterror.NtstatusError = 0xc000000f;
+				lasterror.Eflags = 0;
+				if (Old_FindClose)
+					Old_FindClose(ret);
+				else
+					FindClose(ret);
+				set_lasterrors(&lasterror);
+				ret = INVALID_HANDLE_VALUE;
+			}
 		}
+	}
+
+	if (ret != INVALID_HANDLE_VALUE) {
+		if (in_users_dir)
+			track_users_find_handle(ret);
+		else if (g_users_find_handles.root != NULL)
+			untrack_users_find_handle(ret);
 	}
 
 	if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE && (!wcsicmp(lpFileName, L"c:\\windows") || !wcsicmp(lpFileName, L"c:\\pagefile.sys")))
@@ -1490,22 +1761,45 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExW,
 	return ret;
 }
 
+HOOKDEF(BOOL, WINAPI, FindNextFileA,
+	__in HANDLE hFindFile,
+	__out LPWIN32_FIND_DATAA lpFindFileData
+) {
+	BOOL ret = Old_FindNextFileA(hFindFile, lpFindFileData);
+	BOOL in_users_dir = !g_config.no_stealth && g_config.w_real_profile && is_users_find_handle(hFindFile);
+
+	while (!g_config.no_stealth && ret && hide_file_a(lpFindFileData, TRUE, in_users_dir)) {
+		ret = Old_FindNextFileA(hFindFile, lpFindFileData);
+	}
+
+	// not logging this due to the flood of logs it would cause
+
+	return ret;
+}
+
 HOOKDEF(BOOL, WINAPI, FindNextFileW,
 	__in HANDLE hFindFile,
 	__out LPWIN32_FIND_DATAW lpFindFileData
 ) {
 	BOOL ret = Old_FindNextFileW(hFindFile, lpFindFileData);
+	BOOL in_users_dir = !g_config.no_stealth && g_config.w_real_profile && is_users_find_handle(hFindFile);
 
-	while (!g_config.no_stealth && ret && (
-		!wcsicmp(lpFindFileData->cFileName, g_config.w_analyzer + 3) ||
-		!wcsicmp(lpFindFileData->cFileName, g_config.w_results + 3) ||
-		!wcsicmp(lpFindFileData->cFileName, g_config.w_pythonpath + 3))) {
+	while (!g_config.no_stealth && ret && hide_file_w(lpFindFileData, TRUE, in_users_dir)) {
 		ret = Old_FindNextFileW(hFindFile, lpFindFileData);
 	}
 
 	// not logging this due to the flood of logs it would cause
 
 	return ret;
+}
+
+HOOKDEF(BOOL, WINAPI, FindClose,
+	__inout HANDLE hFindFile
+) {
+	if (g_users_find_handles.root != NULL)
+		untrack_users_find_handle(hFindFile);
+
+	return Old_FindClose(hFindFile);
 }
 
 HOOKDEF(BOOL, WINAPI, CopyFileA,

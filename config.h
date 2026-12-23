@@ -81,6 +81,9 @@ struct _g_config {
 	wchar_t *w_referrer;
 	char *referrer;
 
+	// name of the folder in C:\Users that the profile of the current user is a junction to
+	wchar_t *w_real_profile;
+
 	// if this mutex exists then we're shutting down
 	char shutdown_mutex[MAX_PATH];
 
