@@ -218,7 +218,10 @@ void parse_config_line(char* line)
 			g_config.serial_number = (unsigned int)strtoul(value, NULL, 16);
 		}
 		else if (!stricmp(key, "real-profile")) { //The profile of the user is a junction to this folder of C:\\Users: leave it out of directory listings
-			g_config.w_real_profile = ascii_to_unicode_dup(value);
+			if (value[0]) {
+				free(g_config.w_real_profile);
+				g_config.w_real_profile = ascii_to_unicode_dup(value);
+			}
 		}
 		else if (!strcmp(key, "sysvol_ctimelow")) {
 			g_config.sysvol_ctime.dwLowDateTime = (unsigned int)strtoul(value, NULL, 16);
