@@ -1430,6 +1430,34 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExA,
 	return ret;
 }
 
+// Files the sample should not see. The real profile is only left out of listings: a query for its path,
+// which GetFinalPathNameByHandle returns, has to keep working. The junction to it looks like a plain folder.
+static BOOL hide_file(PWIN32_FIND_DATAW entry, BOOL listing)
+{
+	wchar_t profile[MAX_PATH];
+	const wchar_t *name;
+	DWORD length;
+
+	if (!wcsicmp(entry->cFileName, g_config.w_analyzer + 3) ||
+		!wcsicmp(entry->cFileName, g_config.w_results + 3) ||
+		!wcsicmp(entry->cFileName, g_config.w_pythonpath + 3))
+		return TRUE;
+
+	if (!listing || !g_config.w_real_profile || !(entry->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+		return FALSE;
+	if (!wcsicmp(entry->cFileName, g_config.w_real_profile))
+		return TRUE;
+	if ((entry->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && entry->dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT) {
+		length = GetEnvironmentVariableW(L"USERPROFILE", profile, ARRAYSIZE(profile));
+		name = length && length < ARRAYSIZE(profile) ? wcsrchr(profile, L'\\') : NULL;
+		if (name && !wcsicmp(entry->cFileName, name + 1)) {
+			entry->dwFileAttributes &= ~FILE_ATTRIBUTE_REPARSE_POINT;
+			entry->dwReserved0 = 0;
+		}
+	}
+	return FALSE;
+}
+
 HOOKDEF(HANDLE, WINAPI, FindFirstFileExW,
 	__in		LPWSTR lpFileName,
 	__in		FINDEX_INFO_LEVELS fInfoLevelId,
@@ -1456,9 +1484,7 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExW,
 		ret = INVALID_HANDLE_VALUE;
 	}
 	else if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE &&
-		(!wcsicmp(((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, g_config.w_analyzer + 3) ||
-		 !wcsicmp(((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, g_config.w_results + 3) ||
-		 !wcsicmp(((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, g_config.w_pythonpath + 3)))
+		hide_file((PWIN32_FIND_DATAW)lpFindFileData, lpFileName && wcspbrk(lpFileName, L"*?") != NULL))
 	{
 		BOOL result = FindNextFileW(ret, lpFindFileData);
 		if (result == FALSE) {
@@ -1496,10 +1522,7 @@ HOOKDEF(BOOL, WINAPI, FindNextFileW,
 ) {
 	BOOL ret = Old_FindNextFileW(hFindFile, lpFindFileData);
 
-	while (!g_config.no_stealth && ret && (
-		!wcsicmp(lpFindFileData->cFileName, g_config.w_analyzer + 3) ||
-		!wcsicmp(lpFindFileData->cFileName, g_config.w_results + 3) ||
-		!wcsicmp(lpFindFileData->cFileName, g_config.w_pythonpath + 3))) {
+	while (!g_config.no_stealth && ret && hide_file(lpFindFileData, TRUE)) {
 		ret = Old_FindNextFileW(hFindFile, lpFindFileData);
 	}
 
