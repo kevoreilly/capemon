@@ -598,12 +598,15 @@ void loq(int index, const char *category, const char *name,
 
 	get_lasterrors(&lasterror);
 
-	if (hook_is_capped() && !strcmp(name, hook_info()->current_hook->keep_when_capped)) {
+	hook_disable();
+
+	hookinfo = hook_info();
+	if (hookinfo->current_hook && hookinfo->current_hook->hook_disabled && hookinfo->current_hook->keep_when_capped &&
+		!strcmp(name, hookinfo->current_hook->keep_when_capped)) {
+		hook_enable();
 		set_lasterrors(&lasterror);
 		return;
 	}
-
-	hook_disable();
 
 	if (!TryEnterCriticalSection(&g_mutex))
 	{

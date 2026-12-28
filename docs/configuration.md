@@ -62,7 +62,7 @@ They are typically defined in the analysis configuration file (e.g., `config.ini
 | `unhook-apis` | List | Colon-separated list of already hooked APIs to unhook at runtime. |
 | `unhook-on-terminate` | Boolean | If `true`, restore all hooked API original bytes to memory when the process terminates. |
 | `api-rate-cap` | Integer | Limit the rate of API logging. |
-| `api-cap` | Integer | Limit the total number of API logs allowed. |
+| `api-cap` | Integer | Limit the total number of API logs allowed. The hooks that hide the sandbox go on working past it, without logging. |
 
 ## Anti-Evasion & Stealth
 
@@ -71,6 +71,7 @@ They are typically defined in the analysis configuration file (e.g., `config.ini
 | `no-stealth` | Boolean | Disable anti-anti-VM/sandbox tricks. |
 | `force-sleepskip` | Boolean | `0` = Disable sleep skipping, `1` = Skip all sleeps. |
 | `sleep-skip-seconds` | Integer | Threshold and delay (in seconds) to replace clamped/skipped sleeps and timeouts with (default: 10). |
+| `real-profile` | Path | Hide the folder that the profile of the user is a junction to, when the analyzer renames the profile (e.g. `C:\Users\user`, or only `user`): it is left out of listings, and the junction looks like a plain folder. |
 | `serial` | Hex | Spoof the system volume serial number. |
 | `sysvol_ctimelow` | Hex | Spoof the low part of the creation time of the system volume. |
 | `sysvol_ctimehigh` | Hex | Spoof the high part of the creation time of the system volume. |
