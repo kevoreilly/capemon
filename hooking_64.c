@@ -1277,6 +1277,14 @@ BOOL srw_lock_held()
 	return FALSE;
 }
 
+// Another thread registering a function table (e.g. .NET JIT) holds the locks for some microseconds. Give it
+// time, as skipping the hook loses the call. Bounded: it never waits long enough to deadlock or be noticed.
+void srw_lock_wait(void)
+{
+	for (unsigned int i = 0; i < 2000 && srw_lock_held(); i++)
+		YieldProcessor();
+}
+
 static int our_stackwalk(ULONG_PTR _rip, ULONG_PTR sp, PVOID *backtrace, unsigned int count)
 {
 	/* derived from http://www.nynaeve.net/Code/StackWalk64.cpp */
