@@ -1250,10 +1250,19 @@ int already_hooked(void)
 	return 0;
 }
 
+// Threads that look up functions, as every hook does to walk its stack, hold the lock shared. That only keeps
+// writers out: we can get it too, unless one is waiting. Shared: owner count << 4 | 1. Exclusive: 1.
+static BOOL srw_lock_blocks_readers(PVOID lock)
+{
+	ULONG_PTR value = *(volatile ULONG_PTR *)lock;
+
+	return value && ((value & 0xf) != 1 || !(value >> 4));
+}
+
 BOOL srw_lock_held()
 {
 	__try {
-		if (LdrpInvertedFunctionTableSRWLock && *(PVOID*)LdrpInvertedFunctionTableSRWLock)
+		if (LdrpInvertedFunctionTableSRWLock && srw_lock_blocks_readers(LdrpInvertedFunctionTableSRWLock))
 			return TRUE;
 		// LdrProtectMrdata holds LdrpMrdataLock across its (hooked) NtProtectVirtualMemory call, while
 		// RtlAddFunctionTable/RtlDeleteFunctionTable take RtlpDynamicFunctionTableLock then LdrpMrdataLock.
