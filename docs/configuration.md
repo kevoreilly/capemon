@@ -72,6 +72,7 @@ They are typically defined in the analysis configuration file (e.g., `config.ini
 | `force-sleepskip` | Boolean | `0` = Disable sleep skipping, `1` = Skip all sleeps. |
 | `sleep-skip-seconds` | Integer | Threshold and delay (in seconds) to replace clamped/skipped sleeps and timeouts with (default: 10). |
 | `serial` | Hex | Spoof the system volume serial number. |
+| `real-profile` | String | Folder name under `C:\Users` that the active `USERPROFILE` is a junction to; hides it from `C:\Users` directory listings and masks `FILE_ATTRIBUTE_REPARSE_POINT` / `IO_REPARSE_TAG_MOUNT_POINT` on the profile junction. |
 | `sysvol_ctimelow` | Hex | Spoof the low part of the creation time of the system volume. |
 | `sysvol_ctimehigh` | Hex | Spoof the high part of the creation time of the system volume. |
 | `sys32_ctimelow` | Hex | Spoof the low part of the creation time of the System32 directory. |
