@@ -61,6 +61,44 @@ static BOOLEAN api_rate_cap_set;
 
 static BOOL reading_config = FALSE;
 
+// Full path of a profile folder without a trailing separator. A bare name is taken from the folder of the profiles.
+static wchar_t *profile_folder(char *value)
+{
+	wchar_t folder[MAX_PATH], *path, *result, *name;
+	size_t length;
+	DWORD parent;
+
+	path = ascii_to_unicode_dup(value);
+	if (!path)
+		return NULL;
+	for (name = path; *name; name++)
+		if (*name == L'/')
+			*name = L'\\';
+	for (length = wcslen(path); length && path[length - 1] == L'\\'; length--)
+		path[length - 1] = L'\0';
+	if (!length) {
+		free(path);
+		return NULL;
+	}
+	if (wcschr(path, L'\\'))
+		return path;
+
+	// PUBLIC is in that folder for every account, also the system ones
+	parent = GetEnvironmentVariableW(L"PUBLIC", folder, ARRAYSIZE(folder));
+	name = parent && parent < ARRAYSIZE(folder) ? wcsrchr(folder, L'\\') : NULL;
+	if (name)
+		name[1] = L'\0';
+	else
+		wcscpy(folder, L"C:\\Users\\");
+	result = calloc(wcslen(folder) + length + 1, sizeof(wchar_t));
+	if (result) {
+		wcscpy(result, folder);
+		wcscat(result, path);
+	}
+	free(path);
+	return result;
+}
+
 static void apply_cpu_emulate_config(void)
 {
 	uint64_t req = EmulatorParseConfig(g_config.cpu_emulate);
@@ -216,6 +254,9 @@ void parse_config_line(char* line)
 		}
 		else if (!strcmp(key, "serial")) { //Spoof the serial of the system volume as the provided hex value
 			g_config.serial_number = (unsigned int)strtoul(value, NULL, 16);
+		}
+		else if (!stricmp(key, "real-profile")) { //The profile of the user is a junction to this folder (full path, or its name in the folder of the profiles): leave it out of listings of its parent directory
+			g_config.w_real_profile = profile_folder(value);
 		}
 		else if (!strcmp(key, "sysvol_ctimelow")) {
 			g_config.sysvol_ctime.dwLowDateTime = (unsigned int)strtoul(value, NULL, 16);

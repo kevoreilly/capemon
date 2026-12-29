@@ -240,7 +240,9 @@ hook_t full_hooks[] = {
 	HOOK(kernel32, RemoveDirectoryW),
 	HOOK(kernel32, FindFirstFileExA),
 	HOOK(kernel32, FindFirstFileExW),
+	HOOK(kernel32, FindNextFileA),
 	HOOK(kernel32, FindNextFileW),
+	HOOK(kernel32, FindClose),
 	// Covered by NtCreateFile() but still grab this information
 	HOOK(kernel32, CopyFileA),
 	HOOK(kernel32, CopyFileW),
@@ -1238,7 +1240,9 @@ hook_t office_hooks[] = {
 	HOOK(kernel32, RemoveDirectoryW),
 	HOOK(kernel32, FindFirstFileExA),
 	HOOK(kernel32, FindFirstFileExW),
+	HOOK(kernel32, FindNextFileA),
 	HOOK(kernel32, FindNextFileW),
+	HOOK(kernel32, FindClose),
 	// Covered by NtCreateFile() but still grab this information
 	HOOK(kernel32, CopyFileA),
 	HOOK(kernel32, CopyFileW),
