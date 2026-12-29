@@ -499,6 +499,12 @@ int WINAPI enter_hook(hook_t *h, ULONG_PTR sp, ULONG_PTR ebp_or_rip)
 	if ((g_config.debugger || g_config.cpu_emulate_mask || g_config.nop_rdtscp || g_config.exec_trap) && hookinfo->disable_count > 0 && h->new_func == &New_RtlDispatchException)
 		return 1;
 
+#ifdef _WIN64
+	// LdrProtectMrdata calls NtProtectVirtualMemory holding the lock itself: no point in waiting there
+	if (hookinfo->disable_count < 1 && h->new_func != &New_NtProtectVirtualMemory)
+		srw_lock_wait();
+#endif
+
 	if ((hookinfo->disable_count < 1) && (h->allow_hook_recursion || force_hook_thread_func(h->funcname) || (!__called_by_hook(sp, ebp_or_rip) /*&& !is_ignored_thread(GetCurrentThreadId())*/))) {
 
 		if ((g_config.api_cap || g_config.api_rate_cap) && h->new_func != &New_RtlDispatchException && h->new_func != &New_NtContinue) {

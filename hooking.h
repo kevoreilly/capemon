@@ -203,6 +203,7 @@ void emit_rel(unsigned char *buf, unsigned char *source, unsigned char *target);
 int operate_on_backtrace(ULONG_PTR retaddr, ULONG_PTR _ebp, void *extra, int(*func)(void *, ULONG_PTR));
 #ifdef _WIN64
 BOOL srw_lock_held(void);
+void srw_lock_wait(void);
 #endif
 
 extern LARGE_INTEGER time_skipped;
