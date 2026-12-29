@@ -1840,7 +1840,11 @@ static const struct {
 	// files, disks and devices
 	CONCEALS(FindFirstFileExA),
 	CONCEALS(FindFirstFileExW),
+	CONCEALS(FindNextFileA),
 	CONCEALS(FindNextFileW),
+	CONCEALS(FindClose),
+	CONCEALS(NtQueryAttributesFile),
+	CONCEALS(NtQueryFullAttributesFile),
 	CONCEALS(GetDiskFreeSpaceA),
 	CONCEALS(GetDiskFreeSpaceW),
 	CONCEALS(GetDiskFreeSpaceExA),
@@ -1908,6 +1912,8 @@ static const struct {
 	CONCEALS(NtQuerySystemTime),
 	CONCEALS(NtQueryPerformanceCounter),
 	CONCEALS(timeGetTime),
+	// hides nothing, but new files are reported when they are closed: without it dropped files are lost
+	CONCEALS(NtClose),
 };
 
 static void keep_concealing_hooks(void)

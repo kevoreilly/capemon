@@ -501,7 +501,7 @@ int WINAPI enter_hook(hook_t *h, ULONG_PTR sp, ULONG_PTR ebp_or_rip)
 
 #ifdef _WIN64
 	// LdrProtectMrdata calls NtProtectVirtualMemory holding the lock itself: no point in waiting there
-	if (hookinfo->disable_count < 1 && h->new_func != &New_NtProtectVirtualMemory)
+	if (hookinfo->disable_count < 1 && (!h->hook_disabled || h->keep_when_capped) && h->new_func != &New_NtProtectVirtualMemory)
 		srw_lock_wait();
 #endif
 

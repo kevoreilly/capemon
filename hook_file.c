@@ -1036,19 +1036,46 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueryVolumeInformationFile,
 	return ret;
 }
 
-// Is this path (or search pattern) directly inside the folder that holds the real profile?
-static BOOL beside_real_profile(const wchar_t *path)
+// Is this path (or search pattern) directly inside the folder that holds the real profile? If so, also its last
+// component (up to MAX_PATH), as its long name even if the path has the short one.
+static BOOL beside_real_profile(const wchar_t *path, wchar_t *filename)
 {
 	const wchar_t *name, *real = g_config.w_real_profile;
 	wchar_t *absolute;
+	lasterror_t lasterror;
 	BOOL ret = FALSE;
 
-	if (!path || !real || !(name = wcsrchr(real, L'\\')) || !(absolute = path_scratch_acquire()))
+	if (!path || !real || !(name = wcsrchr(real, L'\\')))
 		return FALSE;
-	ensure_absolute_unicode_path(absolute, path);
-	if (!wcsnicmp(absolute, real, name + 1 - real))
-		ret = !wcschr(absolute + (name + 1 - real), L'\\');
-	path_scratch_release(absolute);
+	get_lasterrors(&lasterror);
+	absolute = path_scratch_acquire();
+	if (absolute) {
+		ensure_absolute_unicode_path(absolute, path);
+		if (!wcsnicmp(absolute, real, name + 1 - real)) {
+			ret = !wcschr(absolute + (name + 1 - real), L'\\');
+			if (filename)
+				wcsncpy_s(filename, MAX_PATH, absolute + (name + 1 - real), _TRUNCATE);
+		}
+		path_scratch_release(absolute);
+	}
+	set_lasterrors(&lasterror);
+	return ret;
+}
+
+static BOOL beside_real_profile_ascii(const char *path)
+{
+	wchar_t *wide;
+	lasterror_t lasterror;
+	BOOL ret = FALSE;
+
+	get_lasterrors(&lasterror);
+	wide = path_scratch_acquire();
+	if (wide) {
+		if (MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, path, -1, wide, 32768))
+			ret = beside_real_profile(wide, NULL);
+		path_scratch_release(wide);
+	}
+	set_lasterrors(&lasterror);
 	return ret;
 }
 
@@ -1057,7 +1084,12 @@ static BOOL is_renamed_profile(const wchar_t *filename)
 {
 	wchar_t profile[MAX_PATH];
 	const wchar_t *name;
-	DWORD length = GetEnvironmentVariableW(L"USERPROFILE", profile, ARRAYSIZE(profile));
+	lasterror_t lasterror;
+	DWORD length;
+
+	get_lasterrors(&lasterror);
+	length = GetEnvironmentVariableW(L"USERPROFILE", profile, ARRAYSIZE(profile));
+	set_lasterrors(&lasterror);
 
 	name = length && length < ARRAYSIZE(profile) ? wcsrchr(profile, L'\\') : NULL;
 	return name && !wcsicmp(filename, name + 1);
@@ -1066,21 +1098,24 @@ static BOOL is_renamed_profile(const wchar_t *filename)
 // The junction to the real profile looks like a plain folder when its attributes are queried
 static void mask_profile_attributes(const OBJECT_ATTRIBUTES *obj, ULONG *attributes)
 {
-	wchar_t *path, *name;
+	wchar_t *path, filename[MAX_PATH];
 	uint32_t length;
+	lasterror_t lasterror;
 
 	if (g_config.no_stealth || !g_config.w_real_profile || !(*attributes & FILE_ATTRIBUTE_REPARSE_POINT))
 		return;
-	if (!(path = path_scratch_acquire()))
-		return;
-	length = path_from_object_attributes(obj, path, 32768);
-	while (length && path[length - 1] == L'\\')
-		length--;
-	path[length] = L'\0';
-	name = wcsrchr(path, L'\\');
-	if (length && is_renamed_profile(name ? name + 1 : path) && beside_real_profile(path))
-		*attributes &= ~FILE_ATTRIBUTE_REPARSE_POINT;
-	path_scratch_release(path);
+	get_lasterrors(&lasterror);
+	path = path_scratch_acquire();
+	if (path) {
+		length = path_from_object_attributes(obj, path, 32768);
+		while (length && path[length - 1] == L'\\')
+			length--;
+		path[length] = L'\0';
+		if (length && beside_real_profile(path, filename) && is_renamed_profile(filename))
+			*attributes &= ~FILE_ATTRIBUTE_REPARSE_POINT;
+		path_scratch_release(path);
+	}
+	set_lasterrors(&lasterror);
 }
 
 HOOKDEF(NTSTATUS, WINAPI, NtQueryAttributesFile,
@@ -1452,8 +1487,13 @@ static BOOL hide_file(PWIN32_FIND_DATAW entry, const wchar_t *filename, BOOL pro
 static BOOL hide_file_ascii(PWIN32_FIND_DATAA entry, BOOL profiles, BOOL listing)
 {
 	wchar_t name[MAX_PATH];
+	lasterror_t lasterror;
+	int length;
 
-	if (!MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, entry->cFileName, -1, name, ARRAYSIZE(name)))
+	get_lasterrors(&lasterror);
+	length = MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, entry->cFileName, -1, name, ARRAYSIZE(name));
+	set_lasterrors(&lasterror);
+	if (!length)
 		return FALSE;
 	return hide_file((PWIN32_FIND_DATAW)entry, name, profiles, listing);
 }
@@ -1545,12 +1585,7 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExA,
 		lpFindFileData, fSearchOp, lpSearchFilter, dwAdditionalFlags);
 
 	if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE && g_config.w_real_profile) {
-		wchar_t *path = path_scratch_acquire();
-		if (path != NULL) {
-			if (MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, lpFileName, -1, path, 32768))
-				profiles = beside_real_profile(path);
-			path_scratch_release(path);
-		}
+		profiles = beside_real_profile_ascii(lpFileName);
 		track_listing(ret, profiles);
 	}
 
@@ -1616,7 +1651,7 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExW,
 		lpFindFileData, fSearchOp, lpSearchFilter, dwAdditionalFlags);
 
 	if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE && g_config.w_real_profile) {
-		profiles = beside_real_profile(lpFileName);
+		profiles = beside_real_profile(lpFileName, NULL);
 		track_listing(ret, profiles);
 	}
 
