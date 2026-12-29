@@ -66,10 +66,21 @@ static __inline char *cm_strdup(const char *ptr)
 	return buf;
 }
 
+static __inline wchar_t *cm_wcsdup(const wchar_t *ptr)
+{
+	size_t size = (wcslen(ptr) + 1) * sizeof(wchar_t);
+	wchar_t *buf = cm_alloc(size);
+	if (buf)
+		memcpy(buf, ptr, size);
+	return buf;
+}
+
+#define wcsdup	cm_wcsdup
 #define calloc	cm_calloc
 #define malloc	cm_alloc
 #define free	cm_free
 #define realloc	cm_realloc
 #define strdup	cm_strdup
+#define wcsdup	cm_wcsdup
 
 #endif
