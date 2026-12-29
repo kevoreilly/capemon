@@ -1028,11 +1028,60 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueryVolumeInformationFile,
 	return ret;
 }
 
+// Is this path (or search pattern) directly inside the folder that holds the real profile?
+static BOOL beside_real_profile(const wchar_t *path)
+{
+	const wchar_t *name, *real = g_config.w_real_profile;
+	wchar_t *absolute;
+	BOOL ret = FALSE;
+
+	if (!path || !real || !(name = wcsrchr(real, L'\\')) || !(absolute = path_scratch_acquire()))
+		return FALSE;
+	ensure_absolute_unicode_path(absolute, path);
+	if (!wcsnicmp(absolute, real, name + 1 - real))
+		ret = !wcschr(absolute + (name + 1 - real), L'\\');
+	path_scratch_release(absolute);
+	return ret;
+}
+
+// Is this the folder name of the renamed profile, i.e. of the junction to the real one?
+static BOOL is_renamed_profile(const wchar_t *filename)
+{
+	wchar_t profile[MAX_PATH];
+	const wchar_t *name;
+	DWORD length = GetEnvironmentVariableW(L"USERPROFILE", profile, ARRAYSIZE(profile));
+
+	name = length && length < ARRAYSIZE(profile) ? wcsrchr(profile, L'\\') : NULL;
+	return name && !wcsicmp(filename, name + 1);
+}
+
+// The junction to the real profile looks like a plain folder when its attributes are queried
+static void mask_profile_attributes(const OBJECT_ATTRIBUTES *obj, ULONG *attributes)
+{
+	wchar_t *path, *name;
+	uint32_t length;
+
+	if (g_config.no_stealth || !g_config.w_real_profile || !(*attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+		return;
+	if (!(path = path_scratch_acquire()))
+		return;
+	length = path_from_object_attributes(obj, path, 32768);
+	while (length && path[length - 1] == L'\\')
+		length--;
+	path[length] = L'\0';
+	name = wcsrchr(path, L'\\');
+	if (length && is_renamed_profile(name ? name + 1 : path) && beside_real_profile(path))
+		*attributes &= ~FILE_ATTRIBUTE_REPARSE_POINT;
+	path_scratch_release(path);
+}
+
 HOOKDEF(NTSTATUS, WINAPI, NtQueryAttributesFile,
 	__in   POBJECT_ATTRIBUTES ObjectAttributes,
 	__out  PFILE_BASIC_INFORMATION FileInformation
 ) {
 	NTSTATUS ret = Old_NtQueryAttributesFile(ObjectAttributes, FileInformation);
+	if (NT_SUCCESS(ret))
+		mask_profile_attributes(ObjectAttributes, &FileInformation->FileAttributes);
 	if (ObjectAttributes)
 		LOQ_ntstatus("filesystem", "O", "FileName", ObjectAttributes);
 	else
@@ -1045,6 +1094,8 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueryFullAttributesFile,
 	__out  PFILE_NETWORK_OPEN_INFORMATION FileInformation
 ) {
 	NTSTATUS ret = Old_NtQueryFullAttributesFile(ObjectAttributes, FileInformation);
+	if (NT_SUCCESS(ret))
+		mask_profile_attributes(ObjectAttributes, &FileInformation->FileAttributes);
 	LOQ_ntstatus("filesystem", "O", "FileName", ObjectAttributes);
 	return ret;
 }
@@ -1368,6 +1419,111 @@ HOOKDEF (HANDLE, WINAPI, CreateFileTransactedW,
 	return ret;
 }
 
+// Returns whether the entry has to be left out. The real profile is only left out of listings: a query for its
+// path, which GetFinalPathNameByHandle returns, has to keep working. The junction to it looks like a plain folder.
+// The ANSI and wide find data only differ in the names, so the caller passes the name apart.
+static BOOL hide_file(PWIN32_FIND_DATAW entry, const wchar_t *filename, BOOL profiles, BOOL listing)
+{
+	if (!wcsicmp(filename, g_config.w_analyzer + 3) ||
+		!wcsicmp(filename, g_config.w_results + 3) ||
+		!wcsicmp(filename, g_config.w_pythonpath + 3))
+		return TRUE;
+
+	if (!profiles || !(entry->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+		return FALSE;
+	if (listing && !wcsicmp(filename, wcsrchr(g_config.w_real_profile, L'\\') + 1))
+		return TRUE;
+	if ((entry->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && entry->dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT &&
+		is_renamed_profile(filename)) {
+		entry->dwFileAttributes &= ~FILE_ATTRIBUTE_REPARSE_POINT;
+		entry->dwReserved0 = 0;
+	}
+	return FALSE;
+}
+
+static BOOL hide_file_ascii(PWIN32_FIND_DATAA entry, BOOL profiles, BOOL listing)
+{
+	wchar_t name[MAX_PATH];
+
+	if (!MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, entry->cFileName, -1, name, ARRAYSIZE(name)))
+		return FALSE;
+	return hide_file((PWIN32_FIND_DATAW)entry, name, profiles, listing);
+}
+
+// Open find handles that list the folder the real profile is in. Fixed slots changed with interlocked operations:
+// nothing to lock, allocate or unlink. With all of them in use the oldest is taken over.
+static HANDLE volatile g_profile_listings[256];
+static LONG volatile g_profile_listings_next;
+
+static void forget_listing(HANDLE find)
+{
+	int i;
+
+	for (i = 0; i < ARRAYSIZE(g_profile_listings); i++)
+		if (g_profile_listings[i] == find)
+			InterlockedCompareExchangePointer(&g_profile_listings[i], NULL, find);
+}
+
+static void track_listing(HANDLE find, BOOL profiles)
+{
+	int i;
+
+	// A search closed without going through our hook may have left this handle behind
+	forget_listing(find);
+	if (!profiles)
+		return;
+	for (i = 0; i < ARRAYSIZE(g_profile_listings); i++)
+		if (!InterlockedCompareExchangePointer(&g_profile_listings[i], find, NULL))
+			return;
+	i = (ULONG)InterlockedIncrement(&g_profile_listings_next) % ARRAYSIZE(g_profile_listings);
+	InterlockedExchangePointer(&g_profile_listings[i], find);
+}
+
+static BOOL is_profile_listing(HANDLE find)
+{
+	int i;
+
+	if (g_config.w_real_profile)
+		for (i = 0; i < ARRAYSIZE(g_profile_listings); i++)
+			if (g_profile_listings[i] == find)
+				return TRUE;
+	return FALSE;
+}
+
+// not logging FindNextFile and FindClose due to the flood of logs it would cause
+HOOKDEF(BOOL, WINAPI, FindClose,
+	__inout HANDLE hFindFile
+) {
+	// Before closing it: another thread can get the same handle right after
+	if (g_config.w_real_profile && hFindFile)
+		forget_listing(hFindFile);
+	return Old_FindClose(hFindFile);
+}
+
+HOOKDEF(BOOL, WINAPI, FindNextFileA,
+	__in HANDLE hFindFile,
+	__out LPWIN32_FIND_DATAA lpFindFileData
+) {
+	BOOL ret;
+
+	do ret = Old_FindNextFileA(hFindFile, lpFindFileData);
+	while (!g_config.no_stealth && ret && hide_file_ascii(lpFindFileData, is_profile_listing(hFindFile), TRUE));
+
+	return ret;
+}
+
+HOOKDEF(BOOL, WINAPI, FindNextFileW,
+	__in HANDLE hFindFile,
+	__out LPWIN32_FIND_DATAW lpFindFileData
+) {
+	BOOL ret;
+
+	do ret = Old_FindNextFileW(hFindFile, lpFindFileData);
+	while (!g_config.no_stealth && ret && hide_file(lpFindFileData, lpFindFileData->cFileName, is_profile_listing(hFindFile), TRUE));
+
+	return ret;
+}
+
 HOOKDEF(HANDLE, WINAPI, FindFirstFileExA,
 	__in		LPCSTR lpFileName,
 	__in		FINDEX_INFO_LEVELS fInfoLevelId,
@@ -1376,8 +1532,19 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExA,
 	__reserved  LPVOID lpSearchFilter,
 	__in		DWORD dwAdditionalFlags
 ) {
+	BOOL profiles = FALSE;
 	HANDLE ret = Old_FindFirstFileExA(lpFileName, fInfoLevelId,
 		lpFindFileData, fSearchOp, lpSearchFilter, dwAdditionalFlags);
+
+	if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE && g_config.w_real_profile) {
+		wchar_t *path = path_scratch_acquire();
+		if (path != NULL) {
+			if (MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, lpFileName, -1, path, 32768))
+				profiles = beside_real_profile(path);
+			path_scratch_release(path);
+		}
+		track_listing(ret, profiles);
+	}
 
 	if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE && lpFileName &&
 		(!_strnicmp(lpFileName, g_config.analyzer, strlen(g_config.analyzer))
@@ -1389,23 +1556,21 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExA,
 		lasterror.Win32Error = 0x00000002;
 		lasterror.NtstatusError = 0xc000000f;
 		lasterror.Eflags = 0;
-		FindClose(ret);
+		New_FindClose(ret);
 		set_lasterrors(&lasterror);
 		ret = INVALID_HANDLE_VALUE;
 	}
 	else if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE &&
-		(!stricmp(((PWIN32_FIND_DATAA)lpFindFileData)->cFileName, g_config.analyzer + 3) ||
-			!stricmp(((PWIN32_FIND_DATAA)lpFindFileData)->cFileName, g_config.results + 3) ||
-			!stricmp(((PWIN32_FIND_DATAA)lpFindFileData)->cFileName, g_config.pythonpath + 3)))
+		hide_file_ascii((PWIN32_FIND_DATAA)lpFindFileData, profiles, lpFileName && strpbrk(lpFileName, "*?<>\"") != NULL))
 	{
-		BOOL result = FindNextFileA(ret, lpFindFileData);
+		BOOL result = New_FindNextFileA(ret, lpFindFileData);
 		if (result == FALSE) {
 			lasterror_t lasterror;
 
 			lasterror.Win32Error = 0x00000002;
 			lasterror.NtstatusError = 0xc000000f;
 			lasterror.Eflags = 0;
-			FindClose(ret);
+			New_FindClose(ret);
 			set_lasterrors(&lasterror);
 			ret = INVALID_HANDLE_VALUE;
 		}
@@ -1438,8 +1603,14 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExW,
 	__reserved  LPVOID lpSearchFilter,
 	__in		DWORD dwAdditionalFlags
 ) {
+	BOOL profiles = FALSE;
 	HANDLE ret = Old_FindFirstFileExW(lpFileName, fInfoLevelId,
 		lpFindFileData, fSearchOp, lpSearchFilter, dwAdditionalFlags);
+
+	if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE && g_config.w_real_profile) {
+		profiles = beside_real_profile(lpFileName);
+		track_listing(ret, profiles);
+	}
 
 	if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE && lpFileName &&
 		(!wcsnicmp(lpFileName, g_config.w_analyzer, wcslen(g_config.w_analyzer))
@@ -1451,23 +1622,22 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExW,
 		lasterror.Win32Error = 0x00000002;
 		lasterror.NtstatusError = 0xc000000f;
 		lasterror.Eflags = 0;
-		FindClose(ret);
+		New_FindClose(ret);
 		set_lasterrors(&lasterror);
 		ret = INVALID_HANDLE_VALUE;
 	}
 	else if (!g_config.no_stealth && ret != INVALID_HANDLE_VALUE &&
-		(!wcsicmp(((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, g_config.w_analyzer + 3) ||
-		 !wcsicmp(((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, g_config.w_results + 3) ||
-		 !wcsicmp(((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, g_config.w_pythonpath + 3)))
+		hide_file((PWIN32_FIND_DATAW)lpFindFileData, ((PWIN32_FIND_DATAW)lpFindFileData)->cFileName, profiles,
+			lpFileName && wcspbrk(lpFileName, L"*?<>\"") != NULL))
 	{
-		BOOL result = FindNextFileW(ret, lpFindFileData);
+		BOOL result = New_FindNextFileW(ret, lpFindFileData);
 		if (result == FALSE) {
 			lasterror_t lasterror;
 
 			lasterror.Win32Error = 0x00000002;
 			lasterror.NtstatusError = 0xc000000f;
 			lasterror.Eflags = 0;
-			FindClose(ret);
+			New_FindClose(ret);
 			set_lasterrors(&lasterror);
 			ret = INVALID_HANDLE_VALUE;
 		}
@@ -1487,24 +1657,6 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExW,
 			"FirstCreateTimeHigh", ((PWIN32_FIND_DATAW)lpFindFileData)->ftCreationTime.dwHighDateTime);
 	else
 		LOQ_handle("filesystem", "F", "FileName", lpFileName);
-	return ret;
-}
-
-HOOKDEF(BOOL, WINAPI, FindNextFileW,
-	__in HANDLE hFindFile,
-	__out LPWIN32_FIND_DATAW lpFindFileData
-) {
-	BOOL ret = Old_FindNextFileW(hFindFile, lpFindFileData);
-
-	while (!g_config.no_stealth && ret && (
-		!wcsicmp(lpFindFileData->cFileName, g_config.w_analyzer + 3) ||
-		!wcsicmp(lpFindFileData->cFileName, g_config.w_results + 3) ||
-		!wcsicmp(lpFindFileData->cFileName, g_config.w_pythonpath + 3))) {
-		ret = Old_FindNextFileW(hFindFile, lpFindFileData);
-	}
-
-	// not logging this due to the flood of logs it would cause
-
 	return ret;
 }
 

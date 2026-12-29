@@ -262,6 +262,15 @@ HOOKDEF(HANDLE, WINAPI, FindFirstFileExW,
 	__in		DWORD dwAdditionalFlags
 );
 
+HOOKDEF(BOOL, WINAPI, FindClose,
+	__inout HANDLE hFindFile
+);
+
+HOOKDEF(BOOL, WINAPI, FindNextFileA,
+	__in HANDLE hFindFile,
+	__out LPWIN32_FIND_DATAA lpFindFileData
+);
+
 HOOKDEF(BOOL, WINAPI, FindNextFileW,
 	__in HANDLE hFindFile,
 	__out LPWIN32_FIND_DATAW lpFindFileData
