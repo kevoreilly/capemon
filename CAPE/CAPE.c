@@ -3411,7 +3411,6 @@ void DumpInterestingRegions(MEMORY_BASIC_INFORMATION MemInfo)
 	{
 		DebugOutput("DumpInterestingRegions: Dumping .NET image at 0x%p.\n", MemInfo.BaseAddress);
 
-		CapeMetaData->ModulePath = NULL;
 		CapeMetaData->DumpType = UNPACKED_PE;
 		CapeMetaData->Address = MemInfo.BaseAddress;
 
@@ -3423,7 +3422,6 @@ void DumpInterestingRegions(MEMORY_BASIC_INFORMATION MemInfo)
 	// shared with that hook and claimed atomically via ReserveDotNetCacheDump().
 	if (lookup_get(&g_dotnet_jit, (ULONG_PTR)MemInfo.BaseAddress, 0))
 	{
-		CapeMetaData->ModulePath = NULL;
 		CapeMetaData->DumpType = 0;
 #ifdef _WIN64
 		CapeMetaData->TypeString = ".NET JIT native cache (64-bit)";

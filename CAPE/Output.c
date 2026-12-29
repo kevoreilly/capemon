@@ -140,15 +140,12 @@ void DoOutputFile(_In_ LPCTSTR lpOutputFile)
 void CapeOutputFile(_In_ LPCTSTR lpOutputFile)
 //**************************************************************************************
 {
-	SIZE_T BufferSize;
-	char *MetadataString;
+	char MetadataString[4 * (MAX_PATH + MAX_INT_STRING_LEN + 2) + 2] = { 0 };
+	char DllPath[MAX_PATH] = { 0 };
+	char *ModulePath;
 
 	if (CapeMetaData && CapeMetaData->DumpType == PROCDUMP)
 	{
-		BufferSize = 4 * (MAX_PATH + MAX_INT_STRING_LEN + 2) + 2; //// max size string can be
-
-		MetadataString = calloc(BufferSize, sizeof(BYTE));
-
 		// if our file of interest is a dll, we need to update cape module path now
 		if (base_of_dll_of_interest)
 		{
@@ -158,14 +155,14 @@ void CapeOutputFile(_In_ LPCTSTR lpOutputFile)
 				return;
 			}
 
-			CapeMetaData->ModulePath = (char*)calloc(MAX_PATH, sizeof(BYTE));
-			WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, (LPCWSTR)g_config.file_of_interest, (int)wcslen(g_config.file_of_interest)+1, CapeMetaData->ModulePath, MAX_PATH, NULL, NULL);
+			WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, (LPCWSTR)g_config.file_of_interest, (int)wcslen(g_config.file_of_interest)+1, DllPath, MAX_PATH, NULL, NULL);
+			ModulePath = DllPath;
 		}
 		else
-			CapeMetaData->ModulePath = CapeMetaData->ProcessPath;
+			ModulePath = CapeMetaData->ProcessPath;
 
 		// This metadata format is specific to process dumps
-		_snprintf_s(MetadataString, BufferSize, BufferSize, "%u;?%s;?%s;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, CapeMetaData->ModulePath);
+		_snprintf_s(MetadataString, sizeof(MetadataString), _TRUNCATE, "%u;?%s;?%s;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, ModulePath);
 
 		memset(DebugBuffer, 0, sizeof(DebugBuffer));
 		_sntprintf_s(DebugBuffer, MAX_PATH, _TRUNCATE, "Process dump output file: %s", lpOutputFile);
@@ -181,37 +178,33 @@ void CapeOutputFile(_In_ LPCTSTR lpOutputFile)
 	}
 	else if (CapeMetaData && CapeMetaData->DumpType != PROCDUMP)
 	{
-		BufferSize = 4 * (MAX_PATH + MAX_INT_STRING_LEN + 2) + 2; //// max size string can be
-
-		MetadataString = calloc(BufferSize, sizeof(BYTE));
-
 		if (!CapeMetaData->ProcessPath)
 			CapeMetaData->ProcessPath = "Unknown path";
-		CapeMetaData->ModulePath = CapeMetaData->ProcessPath;
+		ModulePath = CapeMetaData->ProcessPath;
 
 		if (!CapeMetaData->DumpType && CapeMetaData->TypeString && strlen(CapeMetaData->TypeString))
 		{
 			CapeMetaData->DumpType = TYPE_STRING;
-			_snprintf_s(MetadataString, BufferSize, BufferSize, "%u;?%s;?%s;?%s;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, CapeMetaData->ModulePath, CapeMetaData->TypeString);
+			_snprintf_s(MetadataString, sizeof(MetadataString), _TRUNCATE, "%u;?%s;?%s;?%s;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, ModulePath, CapeMetaData->TypeString);
 		}
 		else if (CapeMetaData->DumpType == UNPACKED_PE || CapeMetaData->DumpType == UNPACKED_SHELLCODE)
 		{
 			// Unpacker-specific format
-			_snprintf_s(MetadataString, BufferSize, BufferSize, "%u;?%s;?%s;?0x%p;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, CapeMetaData->ModulePath, CapeMetaData->Address);
+			_snprintf_s(MetadataString, sizeof(MetadataString), _TRUNCATE, "%u;?%s;?%s;?0x%p;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, ModulePath, CapeMetaData->Address);
 		}
 		else if (CapeMetaData->DumpType == INJECTION_PE || CapeMetaData->DumpType == INJECTION_SHELLCODE)
 		{
 			if (CapeMetaData->TargetProcess)
 			// Injection-specific format
-				_snprintf_s(MetadataString, BufferSize, BufferSize, "%u;?%s;?%s;?%s;?%u;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, CapeMetaData->ModulePath, CapeMetaData->TargetProcess, CapeMetaData->TargetPid);
+				_snprintf_s(MetadataString, sizeof(MetadataString), _TRUNCATE, "%u;?%s;?%s;?%s;?%u;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, ModulePath, CapeMetaData->TargetProcess, CapeMetaData->TargetPid);
 			else
 			{
 				DebugOutput("Output: TargetProcess missing for dump from process %d", CapeMetaData->Pid);
-				_snprintf_s(MetadataString, BufferSize, BufferSize, "%u;?%s;?%s;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, CapeMetaData->ModulePath);
+				_snprintf_s(MetadataString, sizeof(MetadataString), _TRUNCATE, "%u;?%s;?%s;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, ModulePath);
 			}
 		}
 		else
-			_snprintf_s(MetadataString, BufferSize, BufferSize, "%u;?%s;?%s;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, CapeMetaData->ModulePath);
+			_snprintf_s(MetadataString, sizeof(MetadataString), _TRUNCATE, "%u;?%s;?%s;?", CapeMetaData->DumpType, CapeMetaData->ProcessPath, ModulePath);
 
 		if (g_config.standalone)
 		{
@@ -230,7 +223,8 @@ void CapeOutputFile(_In_ LPCTSTR lpOutputFile)
 	else
 		DebugOutput("No CAPE metadata (or wrong type) for file: %s\n", lpOutputFile);
 
-	CapeMetaData->DumpType = 0;
+	if (CapeMetaData)
+		CapeMetaData->DumpType = 0;
 
 	return;
 }

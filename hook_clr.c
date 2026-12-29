@@ -672,7 +672,6 @@ HOOKDEF(int, WINAPI, compileMethod,
 			// jit_dumps budget is shared with DumpInterestingRegions() and claimed
 			// atomically; no lock. Runs at most jit_dumps times process-wide.
 			if (ReserveDotNetCacheDump()) {
-				CapeMetaData->ModulePath = NULL;
 				CapeMetaData->DumpType = 0;
 				CapeMetaData->TypeString = ".NET JIT MSIL bytecode";
 				CapeMetaData->Address = info->ILCode;
