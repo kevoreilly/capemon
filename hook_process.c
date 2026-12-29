@@ -606,6 +606,7 @@ HOOKDEF(NTSTATUS, WINAPI, NtOpenProcess,
 	__in	  POBJECT_ATTRIBUTES ObjectAttributes,
 	__in_opt  PCLIENT_ID ClientId
 ) {
+	BOOL capped = hook_is_capped();
 	int pid = 0;
 	NTSTATUS ret;
 	char* ProcessName = NULL;
@@ -628,7 +629,7 @@ HOOKDEF(NTSTATUS, WINAPI, NtOpenProcess,
 
 	ret = Old_NtOpenProcess(ProcessHandle, DesiredAccess, ObjectAttributes, ClientId);
 
-	if (NT_SUCCESS(ret) && g_config.injection)
+	if (NT_SUCCESS(ret) && g_config.injection && !capped)
 		ProcessName = OpenProcessHandler(*ProcessHandle, pid);
 
 	if (ProcessName)

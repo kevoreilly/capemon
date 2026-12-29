@@ -642,6 +642,14 @@ HOOKDEF(NTSTATUS, WINAPI, NtDeviceIoControlFile,
 	__out  PVOID OutputBuffer,
 	__in   ULONG OutputBufferLength
 ) {
+	if (hook_is_capped()) {
+		NTSTATUS ret = Old_NtDeviceIoControlFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, IoControlCode, InputBuffer, InputBufferLength,
+			OutputBuffer, OutputBufferLength);
+		if (!g_config.no_stealth && !ret && OutputBuffer)
+			perform_device_fakery(OutputBuffer, (ULONG)IoStatusBlock->Information, IoControlCode);
+		return ret;
+	}
+
 	lasterror_t lasterrors;
 	get_lasterrors(&lasterrors);
 	ULONG_PTR length;

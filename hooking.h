@@ -123,6 +123,10 @@ typedef struct _hook_t {
 	unsigned int counter;
 	unsigned int rate_counter;
 	unsigned int hook_disabled;
+
+	// for the hooks that hide something from the caller, the name they log: past the API caps
+	// they are still called, without logging
+	const char *keep_when_capped;
 } hook_t;
 
 typedef struct _hook_info_t {
@@ -183,6 +187,7 @@ BOOL hook_call_on_alt_stack(alt_stack_fn_t fn, void *arg);
 BOOL hook_on_alt_stack(void);
 BOOL hook_get_orig_stack_bounds(ULONG_PTR *bottom, ULONG_PTR *top);
 void hook_enable();
+BOOL hook_is_capped(void);
 void hook_disable();
 void enter_hooking(void);
 void leave_hooking(void);

@@ -1829,6 +1829,97 @@ hook_t exe_hooks[] = {
 	HOOK_EXE(FindFixAndRun),
 };
 
+#define CONCEALS(funcname) {(void *)&New_##funcname, #funcname}
+
+// Hooks that change what the caller gets, to hide the sandbox. If they stopped at the API caps, calling
+// them many times would show what they hide: they go on, without logging.
+static const struct {
+	void *new_func;
+	const char *name;
+} concealing_hooks[] = {
+	// files, disks and devices
+	CONCEALS(FindFirstFileExA),
+	CONCEALS(FindFirstFileExW),
+	CONCEALS(FindNextFileW),
+	CONCEALS(GetDiskFreeSpaceA),
+	CONCEALS(GetDiskFreeSpaceW),
+	CONCEALS(GetDiskFreeSpaceExA),
+	CONCEALS(GetDiskFreeSpaceExW),
+	CONCEALS(GetVolumeNameForVolumeMountPointW),
+	CONCEALS(GetVolumeInformationByHandleW),
+	CONCEALS(DeviceIoControl),
+	CONCEALS(NtDeviceIoControlFile),
+	CONCEALS(SetupDiGetDeviceRegistryPropertyA),
+	CONCEALS(SetupDiGetDeviceRegistryPropertyW),
+	// registry
+	CONCEALS(RegOpenKeyExA),
+	CONCEALS(RegOpenKeyExW),
+	CONCEALS(RegCreateKeyExA),
+	CONCEALS(RegCreateKeyExW),
+	CONCEALS(RegEnumKeyW),
+	CONCEALS(RegEnumKeyExA),
+	CONCEALS(RegEnumKeyExW),
+	CONCEALS(RegQueryValueExA),
+	CONCEALS(RegQueryValueExW),
+	CONCEALS(NtQueryValueKey),
+	// processes
+	CONCEALS(Process32FirstW),
+	CONCEALS(Process32NextW),
+	CONCEALS(NtOpenProcess),
+	// system
+	CONCEALS(NtQuerySystemInformation),
+	CONCEALS(GetSystemInfo),
+	CONCEALS(GetNativeSystemInfo),
+	CONCEALS(GetActiveProcessorCount),
+	CONCEALS(GlobalMemoryStatus),
+	CONCEALS(GlobalMemoryStatusEx),
+	CONCEALS(GetPhysicallyInstalledSystemMemory),
+	CONCEALS(EnumSystemFirmwareTables),
+	CONCEALS(GetSystemFirmwareTable),
+	CONCEALS(NtPowerInformation),
+	CONCEALS(NtQueryLicenseValue),
+	CONCEALS(GetSystemMetrics),
+	CONCEALS(EnumDisplayDevicesA),
+	CONCEALS(EnumDisplayDevicesW),
+	CONCEALS(GetCursorPos),
+	CONCEALS(GetLastInputInfo),
+	CONCEALS(GetComputerNameExW),
+	CONCEALS(NetGetJoinInformation),
+	CONCEALS(WNetGetProviderNameW),
+	CONCEALS(WMI_Get),
+	CONCEALS(WMI_Next),
+	// language and region
+	CONCEALS(GetKeyboardLayout),
+	CONCEALS(GetUserDefaultLCID),
+	CONCEALS(GetUserDefaultLangID),
+	CONCEALS(GetSystemDefaultLangID),
+	CONCEALS(GetUserDefaultUILanguage),
+	CONCEALS(GetSystemDefaultUILanguage),
+	CONCEALS(NtQueryDefaultUILanguage),
+	CONCEALS(NtQueryInstallUILanguage),
+	CONCEALS(GetUserGeoID),
+	CONCEALS(KernelBase_GetUserGeoID),
+	CONCEALS(GetUserDefaultGeoName),
+	CONCEALS(KernelBase_GetUserDefaultGeoName),
+	// skipped sleeps: GetTickCount never stops adding them, so the other clocks have to go on too
+	CONCEALS(GetLocalTime),
+	CONCEALS(GetSystemTime),
+	CONCEALS(GetSystemTimeAsFileTime),
+	CONCEALS(NtQuerySystemTime),
+	CONCEALS(NtQueryPerformanceCounter),
+	CONCEALS(timeGetTime),
+};
+
+static void keep_concealing_hooks(void)
+{
+	for (unsigned int i = 0; i < hooks_arraysize; i++) {
+		for (unsigned int j = 0; j < ARRAYSIZE(concealing_hooks); j++) {
+			if ((hooks+i)->new_func == concealing_hooks[j].new_func)
+				(hooks+i)->keep_when_capped = concealing_hooks[j].name;
+		}
+	}
+}
+
 BOOL inside_hook(LPVOID Address)
 {
 	for (unsigned int i = 0; i < hooks_arraysize; i++) {
@@ -2136,6 +2227,8 @@ void set_hooks()
 
 	// The hooks contain executable code as well, so they have to be RWX
 	VirtualProtect(hooks, hooks_size, PAGE_EXECUTE_READWRITE, &old_protect);
+
+	keep_concealing_hooks();
 
 	memset(&threadInfo, 0, sizeof(threadInfo));
 	threadInfo.dwSize = sizeof(threadInfo);
