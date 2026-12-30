@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "config.h"
 #include "ignore.h"
 #include "powerbase.h"
+#include <tlhelp32.h>
 #include "CAPE\CAPE.h"
 #include "CAPE\Injection.h"
 #include "CAPE\Debugger.h"
@@ -45,6 +46,111 @@ extern BOOL Trace(struct _EXCEPTION_POINTERS* ExceptionInfo);
 
 LPTOP_LEVEL_EXCEPTION_FILTER TopLevelExceptionFilter;
 DWORD ExportAddress;
+
+extern ULONG_PTR base_of_dll_of_interest;
+extern NTSTATUS (WINAPI *Old_NtDelayExecution)(BOOLEAN, PLARGE_INTEGER);
+
+typedef void (CALLBACK *rundll_export_t)(HWND, HINSTANCE, LPSTR, int);
+typedef NTSTATUS (NTAPI *query_thread_t)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+static rundll_export_t pTargetExport;
+
+// Is any thread running other than this one, capemon's own and ntdll's pool/loader workers?
+static BOOL sample_threads_alive(void)
+{
+	BOOL alive = FALSE;
+	THREADENTRY32 te = { sizeof(te) };
+	HMODULE ntdll = GetModuleHandleA("ntdll");
+	query_thread_t query = (query_thread_t)GetProcAddress(ntdll, "NtQueryInformationThread");
+	HANDLE snapshot;
+
+	hook_disable();
+
+	snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+	if (query && snapshot != INVALID_HANDLE_VALUE && Thread32First(snapshot, &te)) {
+		do {
+			PVOID start = NULL;
+			MEMORY_BASIC_INFORMATION mbi;
+			HANDLE thread;
+
+			if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == GetCurrentThreadId())
+				continue;
+
+			thread = OpenThread(THREAD_QUERY_INFORMATION | SYNCHRONIZE, FALSE, te.th32ThreadID);
+			if (!thread)
+				continue;
+
+			// 9 = ThreadQuerySetWin32StartAddress
+			if (WaitForSingleObject(thread, 0) == WAIT_TIMEOUT &&
+				query(thread, 9, &start, sizeof(start), NULL) >= 0 &&
+				VirtualQuery(start, &mbi, sizeof(mbi)) &&
+				mbi.AllocationBase != (PVOID)ntdll &&
+				mbi.AllocationBase != (PVOID)g_our_dll_base)
+				alive = TRUE;
+
+			CloseHandle(thread);
+		} while (!alive && Thread32Next(snapshot, &te));
+	}
+
+	if (snapshot != INVALID_HANDLE_VALUE)
+		CloseHandle(snapshot);
+
+	hook_enable();
+
+	return alive;
+}
+
+// Stands in for the target export when rundll32 calls it. This must live in .trhook:
+// any other capemon frame on the stack makes called_by_hook() drop the export's API calls.
+#ifdef _MSC_VER
+#pragma code_seg(push, ".trhook")
+#endif
+
+static void CALLBACK ExportGuard(HWND hwnd, HINSTANCE hinst, LPSTR cmdline, int show)
+{
+	LARGE_INTEGER interval;
+	interval.QuadPart = -100 * 10000; // 100ms
+
+	__try {
+		pTargetExport(hwnd, hinst, cmdline, show);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		DebugOutput("ExportGuard: export raised exception 0x%x", GetExceptionCode());
+	}
+
+	// rundll32 exits once we return, which would kill threads started by DllMain or the export.
+	// Old_ so the wait is neither logged nor sleep-skipped; alertable so queued APCs still run.
+	while (sample_threads_alive()) {
+		if (Old_NtDelayExecution)
+			Old_NtDelayExecution(TRUE, &interval);
+		else
+			SleepEx(100, TRUE);
+	}
+}
+
+#ifdef _MSC_VER
+#pragma code_seg(pop)
+#endif
+
+// Swap in ExportGuard if this is rundll32 itself resolving an export of the target DLL
+static void guard_target_export(HMODULE module, PVOID *address)
+{
+	MEMORY_BASIC_INFORMATION mbi;
+
+	if (!g_config.first_process || !base_of_dll_of_interest || (ULONG_PTR)module != base_of_dll_of_interest)
+		return;
+
+	if (!path_is_system(our_process_path_w) || _stricmp(our_process_name, "rundll32.exe"))
+		return;
+
+	// ignore lookups made by the sample
+	if (!VirtualQuery((PVOID)hook_info()->main_caller_retaddr, &mbi, sizeof(mbi)) ||
+		mbi.AllocationBase != (PVOID)GetModuleHandle(NULL))
+		return;
+
+	pTargetExport = (rundll_export_t)*address;
+	*address = (PVOID)ExportGuard;
+	DebugOutput("ExportGuard: guarding export at 0x%p", pTargetExport);
+}
 
 
 HOOKDEF(HHOOK, WINAPI, SetWindowsHookExA,
@@ -260,8 +366,11 @@ HOOKDEF(NTSTATUS, WINAPI, LdrGetProcedureAddress,
 		"FunctionName", FunctionName != NULL ? FunctionName->Length : 0, FunctionName != NULL ? FunctionName->Buffer : NULL,
 		"Ordinal", Ordinal, "FunctionAddress", FunctionAddress);
 
+	if (NT_SUCCESS(ret))
+		guard_target_export(ModuleHandle, FunctionAddress);
+
 	if (hook_info()->main_caller_retaddr && g_config.first_process && FunctionName != NULL && FunctionName->Buffer != NULL && (ret == 0xc000007a || ret == 0xc0000139) && FunctionName->Length == 7 &&
-		!strncmp(FunctionName->Buffer, "DllMain", 7) && wcsicmp(our_process_path_w, g_config.file_of_interest)) {
+		!_strnicmp(FunctionName->Buffer, "DllMain", 7) && wcsicmp(our_process_path_w, g_config.file_of_interest)) {
 		log_flush();
 		ExitThread(0);
 	}
@@ -293,8 +402,11 @@ HOOKDEF(NTSTATUS, WINAPI, LdrGetProcedureAddressForCaller,
 		"FunctionName", FunctionName != NULL ? FunctionName->Length : 0, FunctionName != NULL ? FunctionName->Buffer : NULL,
 		"Ordinal", Ordinal, "FunctionAddress", FunctionAddress);
 
+	if (NT_SUCCESS(ret))
+		guard_target_export(ModuleHandle, FunctionAddress);
+
 	if (hook_info()->main_caller_retaddr && g_config.first_process && FunctionName != NULL && FunctionName->Buffer != NULL && (ret == 0xc000007a || ret == 0xc0000139) && FunctionName->Length == 7 &&
-		!strncmp(FunctionName->Buffer, "DllMain", 7) && wcsicmp(our_process_path_w, g_config.file_of_interest)) {
+		!_strnicmp(FunctionName->Buffer, "DllMain", 7) && wcsicmp(our_process_path_w, g_config.file_of_interest)) {
 		log_flush();
 		ExitThread(0);
 	}
