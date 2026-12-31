@@ -766,6 +766,9 @@ HOOKDEF(NTSTATUS, WINAPI, NtTerminateProcess,
 		CurrentRegion = NULL;
 	}
 
+	if (process_shutting_down && g_config.unpacker)
+		ProcessTrackedRegions();
+
 	set_lasterrors(&lasterror);
 	ret = Old_NtTerminateProcess(ProcessHandle, ExitStatus);
 	return ret;

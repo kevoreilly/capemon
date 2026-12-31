@@ -363,6 +363,9 @@ static DWORD WINAPI _terminate_event_thread(LPVOID param)
 		CurrentRegion = NULL;
 	}
 
+	if (g_config.unpacker)
+		ProcessTrackedRegions();
+
 	file_handle_terminate();
 
 	if (g_config.yarascan)

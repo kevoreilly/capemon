@@ -317,14 +317,18 @@ void FreeHandler(PVOID BaseAddress)
 
 	hook_disable();
 
-	if (!TrackedRegion->PagesDumped && TrackedRegion->Committed == TRUE && TrackedRegion->MemInfo.Protect & EXECUTABLE_FLAGS && ScanForNonZero(TrackedRegion->AllocationBase, GetAccessibleSize(TrackedRegion->AllocationBase)))
+	// Regions already dumped are processed again here: this is the last chance
+	// to capture content decoded in place since the previous dump
+	if (TrackedRegion->Committed == TRUE && TrackedRegion->MemInfo.Protect & EXECUTABLE_FLAGS && ScanForNonZero(TrackedRegion->AllocationBase, GetAccessibleSize(TrackedRegion->AllocationBase)))
 	{
+		unsigned int PreviousDumpCount = TrackedRegion->DumpCount;
+
 		ProcessTrackedRegion(TrackedRegion);
 
-		if (TrackedRegion->PagesDumped)
+		if (TrackedRegion->DumpCount > PreviousDumpCount)
 			DebugOutput("FreeHandler: Dumped executable range containing 0x%p.\n", BaseAddress);
-		else
-			DebugOutput("FreeHandler: failed to dump executable memory range at 0x%p prior to its freeing.\n");
+		else if (!TrackedRegion->PagesDumped)
+			DebugOutput("FreeHandler: failed to dump executable memory range at 0x%p prior to its freeing.\n", BaseAddress);
 	}
 
 	ClearTrackedRegion(TrackedRegion);
@@ -397,16 +401,18 @@ void NewThreadHandler(PVOID StartAddress)
 
 	hook_disable();
 
-	if (ScanForNonZero(TrackedRegion->AllocationBase, GetAccessibleSize(TrackedRegion->AllocationBase)) && !TrackedRegion->PagesDumped)
+	if (ScanForNonZero(TrackedRegion->AllocationBase, GetAccessibleSize(TrackedRegion->AllocationBase)))
 	{
+		unsigned int PreviousDumpCount = TrackedRegion->DumpCount;
+
 		TrackedRegion->CanDump = TRUE;
 
 		ProcessTrackedRegion(TrackedRegion);
 
-		if (TrackedRegion->PagesDumped)
-			DebugOutput("NewThreadHandler: Dumped module at 0x%p.\n", TrackedRegion->AllocationBase);
-		else
-			DebugOutput("NewThreadHandler: Failed to dump new thread's executable memory range at 0x%p .\n", TrackedRegion->AllocationBase);
+		if (TrackedRegion->DumpCount > PreviousDumpCount)
+			DebugOutput("NewThreadHandler: Dumped region at 0x%p (execution target 0x%p).\n", TrackedRegion->AllocationBase, StartAddress);
+		else if (!TrackedRegion->PagesDumped)
+			DebugOutput("NewThreadHandler: Failed to dump executable memory range at 0x%p (execution target 0x%p).\n", TrackedRegion->AllocationBase, StartAddress);
 	}
 
 	hook_enable();

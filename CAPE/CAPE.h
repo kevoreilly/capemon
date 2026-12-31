@@ -176,6 +176,7 @@ typedef struct TrackedRegion
 	BOOL						SubAllocation;
 	DWORD						EntryPoint;
 	double						Entropy;
+	DWORD						ContentHash;
 	SIZE_T						MinPESize;
 	PVOID						ExecBp;
 	unsigned int				ExecBpRegister;
@@ -198,6 +199,7 @@ BOOL ContextClearTrackedRegion(PCONTEXT Context, PTRACKEDREGION TrackedRegion);
 void ClearTrackedRegion(PTRACKEDREGION TrackedRegion);
 void ProcessImageBase(PTRACKEDREGION TrackedRegion);
 void ProcessTrackedRegion(PTRACKEDREGION TrackedRegion);
+void ProcessTrackedRegions(void);
 void TestProcessTrackedRegion(PTRACKEDREGION TrackedRegion);
 BOOL TrackExecution(PVOID CIP);
 
