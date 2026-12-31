@@ -54,13 +54,46 @@ typedef void (CALLBACK *rundll_export_t)(HWND, HINSTANCE, LPSTR, int);
 typedef NTSTATUS (NTAPI *query_thread_t)(HANDLE, ULONG, PVOID, ULONG, PULONG);
 static rundll_export_t pTargetExport;
 
-// Is any thread running other than this one, capemon's own and ntdll's pool/loader workers?
+// Should a thread with this start address keep rundll32 alive?
+static BOOL is_sample_thread(PVOID start)
+{
+	MEMORY_BASIC_INFORMATION mbi;
+	wchar_t path[MAX_PATH];
+	wchar_t *name;
+	DWORD length;
+
+	if (!start || !VirtualQuery(start, &mbi, sizeof(mbi)))
+		return FALSE;
+
+	// freed since the thread started, as by a loader that relocates and releases itself
+	if (mbi.State == MEM_FREE)
+		return TRUE;
+
+	if (mbi.AllocationBase == (PVOID)GetModuleHandleA("ntdll") || mbi.AllocationBase == (PVOID)g_our_dll_base)
+		return FALSE;
+
+	if (mbi.Type != MEM_IMAGE)
+		return TRUE;
+
+	// fails for manually mapped images, which count
+	length = GetModuleFileNameW((HMODULE)mbi.AllocationBase, path, MAX_PATH);
+	if (!length || length >= MAX_PATH || !path_is_system(path))
+		return TRUE;
+
+	// Sample threads can also start in these system modules: CreateThread on an API
+	// such as LoadLibrary or WinExec, or _beginthreadex and std::thread via the CRT
+	name = wcsrchr(path, L'\\');
+	name = name ? name + 1 : path;
+
+	return !_wcsicmp(name, L"kernel32.dll") || !_wcsicmp(name, L"kernelbase.dll") ||
+		!_wcsicmp(name, L"ucrtbase.dll") || !_wcsnicmp(name, L"msvcr", 5);
+}
+
 static BOOL sample_threads_alive(void)
 {
 	BOOL alive = FALSE;
 	THREADENTRY32 te = { sizeof(te) };
-	HMODULE ntdll = GetModuleHandleA("ntdll");
-	query_thread_t query = (query_thread_t)GetProcAddress(ntdll, "NtQueryInformationThread");
+	query_thread_t query = (query_thread_t)GetProcAddress(GetModuleHandleA("ntdll"), "NtQueryInformationThread");
 	HANDLE snapshot;
 
 	hook_disable();
@@ -69,7 +102,6 @@ static BOOL sample_threads_alive(void)
 	if (query && snapshot != INVALID_HANDLE_VALUE && Thread32First(snapshot, &te)) {
 		do {
 			PVOID start = NULL;
-			MEMORY_BASIC_INFORMATION mbi;
 			HANDLE thread;
 
 			if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == GetCurrentThreadId())
@@ -82,9 +114,7 @@ static BOOL sample_threads_alive(void)
 			// 9 = ThreadQuerySetWin32StartAddress
 			if (WaitForSingleObject(thread, 0) == WAIT_TIMEOUT &&
 				query(thread, 9, &start, sizeof(start), NULL) >= 0 &&
-				VirtualQuery(start, &mbi, sizeof(mbi)) &&
-				mbi.AllocationBase != (PVOID)ntdll &&
-				mbi.AllocationBase != (PVOID)g_our_dll_base)
+				is_sample_thread(start))
 				alive = TRUE;
 
 			CloseHandle(thread);
