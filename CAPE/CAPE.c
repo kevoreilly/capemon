@@ -1215,6 +1215,35 @@ BOOL ContextClearTrackedRegion(PCONTEXT Context, PTRACKEDREGION TrackedRegion)
 }
 
 //**************************************************************************************
+DWORD GetRegionHash(PVOID Address, SIZE_T Size)
+//**************************************************************************************
+{
+	// FNV-1a over the region contents, used to detect any change since the
+	// last dump. Returns zero if the region cannot be read.
+	DWORD Hash = 2166136261u;
+	PUCHAR Buffer = (PUCHAR)Address;
+	SIZE_T i;
+
+	if (!Address || !Size)
+		return 0;
+
+	__try
+	{
+		for (i = 0; i < Size; i++)
+		{
+			Hash ^= Buffer[i];
+			Hash *= 16777619u;
+		}
+	}
+	__except(EXCEPTION_EXECUTE_HANDLER)
+	{
+		return 0;
+	}
+
+	return Hash ? Hash : 1;
+}
+
+//**************************************************************************************
 void ProcessImageBase(PTRACKEDREGION TrackedRegion)
 //**************************************************************************************
 {
@@ -1306,7 +1335,7 @@ void ProcessTrackedRegion(PTRACKEDREGION TrackedRegion)
 #endif
 	}
 
-	if (TrackedRegion->Caller && lookup_get(&g_dotnet_jit, (ULONG_PTR)TrackedRegion->AllocationBase, 0))
+	if (lookup_get(&g_dotnet_jit, (ULONG_PTR)TrackedRegion->AllocationBase, 0))
 	{
 		DebugOutput("ProcessTrackedRegion: .NET cache region at 0x%p skipped", TrackedRegion->AllocationBase);
 		TrackedRegion->PagesDumped = TRUE;
@@ -1328,16 +1357,26 @@ void ProcessTrackedRegion(PTRACKEDREGION TrackedRegion)
 	DebugOutput("ProcessTrackedRegion: Address 0x%p Base 0x%p Size %d sub-allocation %d dump count %d\n", TrackedRegion->Caller, Address, Size, TrackedRegion->SubAllocation, DumpCount);
 #endif
 
-	// Allow a big enough change in entropy to trigger another dump
+	// Allow any change in content since the last dump to trigger another dump
+	// (up to REGION_DUMP_LIMIT). Entropy alone cannot be used for this: a
+	// substitution-style decode (e.g. single-byte xor) changes every byte but
+	// leaves the byte histogram, and therefore the entropy, identical.
+	DWORD Hash = 0;
+	if (TrackedRegion->PagesDumped)
+	{
+		Hash = GetRegionHash(Address, Size);
+		if (Hash && Hash == TrackedRegion->ContentHash)
+			return;
+	}
+
 	double Entropy = GetEntropy(Address);
 	double Delta = 0;
 	if (Entropy)
 	{
-		if (TrackedRegion->PagesDumped && Entropy == TrackedRegion->Entropy)
-			return;
-
 		Delta = fabs(TrackedRegion->Entropy - Entropy);
-		if (TrackedRegion->PagesDumped && (Delta < (double)ENTROPY_DELTA))
+
+		// Fall back to the entropy comparison if the region could not be hashed
+		if (TrackedRegion->PagesDumped && !Hash && (Delta < (double)ENTROPY_DELTA))
 			return;
 
 		if (Entropy != TrackedRegion->Entropy)
@@ -1393,6 +1432,7 @@ void ProcessTrackedRegion(PTRACKEDREGION TrackedRegion)
 	if (TrackedRegion->PagesDumped)
 	{
 		TrackedRegion->DumpCount++;
+		TrackedRegion->ContentHash = Hash ? Hash : GetRegionHash(Address, Size);
 		if (TraceIsRunning)
 			DebuggerOutput("ProcessTrackedRegion: Dumped region at 0x%p ", Address);
 		else
@@ -1409,6 +1449,38 @@ void ProcessTrackedRegion(PTRACKEDREGION TrackedRegion)
 
 	if (g_config.yarascan)
 		YaraScan(Address, Size);
+}
+
+//**************************************************************************************
+void ProcessTrackedRegions(void)
+//**************************************************************************************
+{
+	// Called at process exit/analysis end: give every tracked region a final
+	// chance to be dumped, not just CurrentRegion. Regions already dumped are
+	// only dumped again if their content has changed (see ProcessTrackedRegion).
+	PTRACKEDREGION TrackedRegion = TrackedRegionList;
+	MEMORY_BASIC_INFORMATION MemInfo;
+
+	while (TrackedRegion)
+	{
+		PTRACKEDREGION NextTrackedRegion = TrackedRegion->NextTrackedRegion;
+		PVOID AllocationBase = TrackedRegion->AllocationBase;
+
+		if (AllocationBase
+			&& AllocationBase != ImageBase
+			&& AllocationBase != (PVOID)GetModuleHandle(NULL)
+			&& AllocationBase != (PVOID)base_of_dll_of_interest
+			&& (TrackedRegion->CanDump || TrackedRegion->Caller || TrackedRegion->PagesDumped)
+			&& !is_in_dll_range((ULONG_PTR)AllocationBase)
+			&& VirtualQuery(AllocationBase, &MemInfo, sizeof(MemInfo))
+			&& MemInfo.State != MEM_FREE
+			&& MemInfo.AllocationBase == AllocationBase)
+		{
+			ProcessTrackedRegion(TrackedRegion);
+		}
+
+		TrackedRegion = NextTrackedRegion;
+	}
 }
 
 //**************************************************************************************

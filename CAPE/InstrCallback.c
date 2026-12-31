@@ -1457,7 +1457,9 @@ static VOID TrackSyscallCallerRegion(PVOID AllocationBase, PVOID CallerAddress, 
 		return;
 
 	TrackedRegion = GetTrackedRegion(AllocationBase);
-	if (TrackedRegion && (TrackedRegion->Caller || TrackedRegion->PagesDumped))
+	// As with caller_dispatch(), allow one further look at a region that was
+	// dumped before the first syscall was made from it
+	if (TrackedRegion && TrackedRegion->Caller)
 		return;
 
 	if (!TrackedRegion)
