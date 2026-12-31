@@ -582,12 +582,60 @@ BOOL SoftwareBreakpointHandler(struct _EXCEPTION_POINTERS* ExceptionInfo)
 	return TRUE;
 }
 
+#ifdef _WIN64
+#define SYSCALL_WRAPPER_PROLOGUE	0x14
+#define SYSCALL_WRAPPER_ARGS_MAX	32
+
+//**************************************************************************************
+static BOOL IsSyscallWrapper(PCONTEXT Context)
+//**************************************************************************************
+{
+	// Variadic syscall wrapper: do_syscall(ssn, count, arg1, arg2, ...), as in rust_syscalls. It saves rsi and rdi below
+	// the stack pointer, where dispatching an exception would overwrite them, so the breakpoint goes on its first
+	// instruction instead of on the syscall.
+	static const BYTE Core[] = {
+		0x4D, 0x89, 0xC2,				// mov r10, r8
+		0x4C, 0x89, 0xCA,				// mov rdx, r9
+		0x4C, 0x8B, 0x44, 0x24, 0x28,	// mov r8, [rsp+28h]
+		0x4C, 0x8B, 0x4C, 0x24, 0x30,	// mov r9, [rsp+30h]
+		0x48, 0x83, 0xE9, 0x04			// sub rcx, 4
+	};
+
+	if (Context->Rdx > SYSCALL_WRAPPER_ARGS_MAX || !IsAddressAccessible((PBYTE)Context->Rip + SYSCALL_WRAPPER_PROLOGUE + sizeof(Core)))
+		return FALSE;
+
+	for (unsigned int Offset = 1; Offset <= SYSCALL_WRAPPER_PROLOGUE; Offset++)
+		if (!memcmp((PBYTE)Context->Rip + Offset, Core, sizeof(Core)))
+			return TRUE;
+
+	return FALSE;
+}
+
+//**************************************************************************************
+static void SyscallWrapperToCall(PCONTEXT Context)
+//**************************************************************************************
+{
+	// Turn the call to the wrapper into a call to the function, returning to the same address
+	PDWORD64 Stack = (PDWORD64)Context->Rsp;
+	unsigned int Count = (unsigned int)Context->Rdx;
+
+	Context->Rcx = Context->R8;
+	Context->Rdx = Context->R9;
+	Context->R8 = Stack[5];
+	Context->R9 = Stack[6];
+	for (unsigned int i = 4; i < Count; i++)
+		Stack[i + 1] = Stack[i + 3];
+}
+#endif
+
 //**************************************************************************************
 BOOL SyscallBreakpointHandler(struct _EXCEPTION_POINTERS* ExceptionInfo)
 //**************************************************************************************
 {
+	BOOL Wrapper = FALSE;
 #ifdef _WIN64
-	unsigned int SSN = (unsigned int)(DWORD_PTR)ExceptionInfo->ContextRecord->Rax;
+	Wrapper = IsSyscallWrapper(ExceptionInfo->ContextRecord);
+	unsigned int SSN = (unsigned int)(DWORD_PTR)(Wrapper ? ExceptionInfo->ContextRecord->Rcx : ExceptionInfo->ContextRecord->Rax);
 	PVOID CIP = (PVOID)ExceptionInfo->ContextRecord->Rip;
 #else
 	unsigned int SSN = (unsigned int)(DWORD_PTR)ExceptionInfo->ContextRecord->Eax;
@@ -610,7 +658,12 @@ BOOL SyscallBreakpointHandler(struct _EXCEPTION_POINTERS* ExceptionInfo)
 
 	log_direct_syscall(FunctionName, (PVOID)CIP);
 
-	if (g_config.sysbpmode == 1)
+#ifdef _WIN64
+	if (Wrapper)
+		SyscallWrapperToCall(ExceptionInfo->ContextRecord);
+#endif
+
+	if (g_config.sysbpmode == 1 && !Wrapper)
 	{
 		PSOFTBP SyscallBP = lookup_get(&SyscallBPs, (ULONG_PTR)ExceptionInfo->ExceptionRecord->ExceptionAddress, 0);
 

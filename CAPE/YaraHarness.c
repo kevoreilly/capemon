@@ -113,7 +113,14 @@ char InternalYara[] =
 	"{meta:cape_options = \"sysbpmode=1,sysbp=$stub*-1\""
 	"strings:$pclntab = {(F0|F1|FA|FB) FF FF FF 00 00 (01|02|04) 08 [3] 00}"
 	"$stub = {(49 89 CA|4C 8B D1) [0-24] 0F 05}"
-	"condition:$pclntab and $stub}";
+	"condition:$pclntab and $stub}"
+	// Variadic 64-bit syscall wrapper: do_syscall(ssn, count, arg1, arg2, ...), as in rust_syscalls (seen in Remus stealer).
+	// The breakpoint is on its first instruction: see IsSyscallWrapper.
+	"rule syscall_wrapper"
+	"{meta:cape_options = \"clear,sysbp=$wrapper0,sysbp=$wrapper1\""
+	"strings:$wrapper0 = {48 89 C8 48 89 D1 48 89 74 24 F8 48 89 7C 24 F0 4D 89 C2 4C 89 CA 4C 8B 44 24 28 4C 8B 4C 24 30 48 83 E9 04 7E ?? 48 8D 74 24 38 48 8D 7C 24 28 F3 48 A5 0F 05}"
+	"$wrapper1 = {48 89 74 24 F8 48 89 7C 24 F0 (89 C8|48 89 C8) 48 89 D1 4D 89 C2 4C 89 CA 4C 8B 44 24 28 4C 8B 4C 24 30 48 83 E9 04 7E ?? 48 8D 74 24 38 48 8D 7C 24 28 F3 48 A5 0F 05}"
+	"condition:any of them}";
 
 void ScannerError(int Error)
 {
