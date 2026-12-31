@@ -162,10 +162,16 @@ hook_t full_hooks[] = {
 	HOOK(ntdll, NtTerminateThread),
 	HOOK(ntdll, NtQueueApcThread),
 	HOOK(ntdll, NtQueueApcThreadEx),
+	HOOK(ntdll, NtQueueApcThreadEx2),
 	HOOK(ntdll, NtOpenThread),
 	HOOK(ntdll, NtGetContextThread),
 	HOOK(ntdll, NtSetContextThread),
 	HOOK_NOTAIL(ntdll, RtlUserThreadStart, 2),
+	HOOK(kernel32, CreateFiber),
+	HOOK(kernel32, CreateFiberEx),
+	HOOK_NOTAIL(kernel32, SwitchToFiber, 1),
+	HOOK_NOTAIL(kernel32, DeleteFiber, 1),
+	HOOK(kernel32, FlsAlloc),
 #ifdef _WIN64
 	HOOK(ntdll, RtlWow64GetThreadContext),
 	HOOK(ntdll, RtlWow64SetThreadContext),
@@ -367,10 +373,10 @@ hook_t full_hooks[] = {
 	HOOK(msi, MsiInstallProductW),
 //	HOOK_NOTAIL(user32, CreateWindowExA, 12),	// maldoc detonation issues
 //	HOOK_NOTAIL(user32, CreateWindowExW, 12),	//
-//	HOOK(user32, EnumWindows),	// Disable for now, invokes a user-specified callback that can contain
-	// calls to any functions that we won't end up logging. We need another hook type which
-	// logs the hook and then every function called by that hook (modulo perhaps some blacklisted
-	// functions for this specific hook type)
+	// EnumWindows invokes a user-specified callback, so it is hooked without a tail
+	// (as with the other callback-taking functions below): the hook is logged and no
+	// hook frame is left on the stack, so calls made by the callback are still logged
+	HOOK_NOTAIL(user32, EnumWindows, 2),
 	HOOK(user32, MessageBoxTimeoutW),
 
 	// Sync Hooks
@@ -527,6 +533,34 @@ hook_t full_hooks[] = {
 	HOOK(kernel32, EnumCalendarInfoW),
 	HOOK(kernel32, EnumTimeFormatsA),
 	HOOK(kernel32, EnumTimeFormatsW),
+	HOOK_NOTAIL(user32, EnumChildWindows, 3),
+	HOOK_NOTAIL(user32, EnumDesktopWindows, 3),
+	HOOK_NOTAIL(user32, EnumThreadWindows, 3),
+	HOOK_NOTAIL(user32, EnumDisplayMonitors, 4),
+	HOOK_NOTAIL(user32, EnumDesktopsA, 3),
+	HOOK_NOTAIL(user32, EnumDesktopsW, 3),
+	HOOK_NOTAIL(user32, EnumWindowStationsA, 2),
+	HOOK_NOTAIL(user32, EnumWindowStationsW, 2),
+	HOOK_NOTAIL(user32, SetTimer, 4),
+	HOOK_NOTAIL(kernel32, EnumSystemLocalesA, 2),
+	HOOK_NOTAIL(kernel32, EnumSystemLocalesW, 2),
+	HOOK_NOTAIL(kernel32, EnumSystemLocalesEx, 4),
+	HOOK_NOTAIL(kernel32, EnumDateFormatsA, 3),
+	HOOK_NOTAIL(kernel32, EnumDateFormatsW, 3),
+	HOOK_NOTAIL(kernel32, EnumUILanguagesA, 3),
+	HOOK_NOTAIL(kernel32, EnumUILanguagesW, 3),
+	HOOK_NOTAIL(kernel32, EnumSystemCodePagesA, 2),
+	HOOK_NOTAIL(kernel32, EnumSystemCodePagesW, 2),
+	HOOK_NOTAIL(kernel32, EnumSystemGeoID, 3),
+	HOOK_NOTAIL(kernel32, EnumSystemLanguageGroupsA, 3),
+	HOOK_NOTAIL(kernel32, EnumSystemLanguageGroupsW, 3),
+	HOOK_NOTAIL(gdi32, EnumFontsA, 4),
+	HOOK_NOTAIL(gdi32, EnumFontsW, 4),
+	HOOK_NOTAIL(gdi32, EnumFontFamiliesA, 4),
+	HOOK_NOTAIL(gdi32, EnumFontFamiliesW, 4),
+	HOOK_NOTAIL(gdi32, EnumObjects, 4),
+	HOOK_NOTAIL(crypt32, CertEnumSystemStore, 4),
+	HOOK_NOTAIL(crypt32, CertEnumSystemStoreLocation, 3),
 
 	// transaction functions (for process doppelganging)
 	HOOK(ntdll, NtCreateTransaction),
@@ -1027,6 +1061,7 @@ hook_t native_hooks[] = {
 	HOOK(ntdll, NtTerminateThread),
 	HOOK(ntdll, NtQueueApcThread),
 	HOOK(ntdll, NtQueueApcThreadEx),
+	HOOK(ntdll, NtQueueApcThreadEx2),
 	HOOK(ntdll, NtTestAlert),
 	HOOK(ntdll, NtOpenThread),
 	HOOK(ntdll, NtGetContextThread),
@@ -1114,6 +1149,7 @@ hook_t min_hooks[] = {
 	HOOK(ntdll, NtContinueEx),
 	HOOK(ntdll, NtQueueApcThread),
 	HOOK(ntdll, NtQueueApcThreadEx),
+	HOOK(ntdll, NtQueueApcThreadEx2),
 	HOOK(ntdll, NtCreateThread),
 	HOOK(ntdll, NtCreateThreadEx),
 	HOOK(ntdll, NtSetContextThread),
@@ -1440,6 +1476,7 @@ hook_t office_hooks[] = {
 	HOOK(ntdll, NtTerminateThread),
 	HOOK(ntdll, NtQueueApcThread),
 	HOOK(ntdll, NtQueueApcThreadEx),
+	HOOK(ntdll, NtQueueApcThreadEx2),
 	HOOK(ntdll, NtTestAlert),
 	HOOK(ntdll, NtOpenThread),
 	HOOK(ntdll, NtGetContextThread),
@@ -1759,6 +1796,7 @@ hook_t ie_hooks[] = {
 	HOOK(ntdll, NtContinue),
 	HOOK(ntdll, NtQueueApcThread),
 	HOOK(ntdll, NtQueueApcThreadEx),
+	HOOK(ntdll, NtQueueApcThreadEx2),
 	HOOK(ntdll, NtCreateThread),
 	//HOOK(ntdll, NtCreateThreadEx),
 	HOOK(ntdll, NtSetContextThread),

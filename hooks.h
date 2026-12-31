@@ -836,7 +836,7 @@ HOOKDEF(HWND, WINAPI, FindWindowExW,
 	__in_opt  LPWSTR lpszWindow
 );
 
-HOOKDEF(BOOL, WINAPI, EnumWindows,
+HOOKDEF_NOTAIL(WINAPI, EnumWindows,
 	_In_  WNDENUMPROC lpEnumFunc,
 	_In_  LPARAM lParam
 );
@@ -1728,6 +1728,16 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueueApcThreadEx,
 	__in_opt PVOID ApcReserved
 );
 
+HOOKDEF(NTSTATUS, WINAPI, NtQueueApcThreadEx2,
+	__in HANDLE ThreadHandle,
+	__in_opt HANDLE UserApcReserveHandle,
+	__in ULONG QueueUserApcFlags,
+	__in PIO_APC_ROUTINE ApcRoutine,
+	__in_opt PVOID ApcRoutineContext,
+	__in_opt PIO_STATUS_BLOCK ApcStatusBlock,
+	__in_opt PVOID ApcReserved
+);
+
 HOOKDEF(NTSTATUS, WINAPI, NtCreateThread,
 	__out	 PHANDLE ThreadHandle,
 	__in	  ACCESS_MASK DesiredAccess,
@@ -1835,6 +1845,32 @@ HOOKDEF(HANDLE, WINAPI, CreateRemoteThreadEx,
 HOOKDEF_NOTAIL(WINAPI, RtlUserThreadStart,
 	__in   LPTHREAD_START_ROUTINE lpStartAddress,
 	__in   LPVOID lpParameter
+);
+
+HOOKDEF(LPVOID, WINAPI, CreateFiber,
+	__in		SIZE_T dwStackSize,
+	__in		LPFIBER_START_ROUTINE lpStartAddress,
+	__in_opt	LPVOID lpParameter
+);
+
+HOOKDEF(LPVOID, WINAPI, CreateFiberEx,
+	__in		SIZE_T dwStackCommitSize,
+	__in		SIZE_T dwStackReserveSize,
+	__in		DWORD dwFlags,
+	__in		LPFIBER_START_ROUTINE lpStartAddress,
+	__in_opt	LPVOID lpParameter
+);
+
+HOOKDEF_NOTAIL(WINAPI, SwitchToFiber,
+	__in	LPVOID lpFiber
+);
+
+HOOKDEF_NOTAIL(WINAPI, DeleteFiber,
+	__in	LPVOID lpFiber
+);
+
+HOOKDEF(DWORD, WINAPI, FlsAlloc,
+	_In_ PFLS_CALLBACK_FUNCTION lpCallback
 );
 
 HOOKDEF(BOOL, WINAPI, TerminateThread,
@@ -3975,6 +4011,36 @@ HOOKDEF(BOOL, WINAPI, EnumTimeFormatsW,
 	LCID			  Locale,
 	DWORD			 dwFlags
 );
+
+// callback-taking functions hooked without a tail (see hook_misc.c)
+HOOKDEF_NOTAIL(WINAPI, EnumChildWindows, HWND hWndParent, PVOID lpEnumFunc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumDesktopWindows, HANDLE hDesktop, PVOID lpfn, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumThreadWindows, DWORD dwThreadId, PVOID lpfn, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumDisplayMonitors, HDC hdc, PVOID lprcClip, PVOID lpfnEnum, LPARAM dwData);
+HOOKDEF_NOTAIL(WINAPI, EnumDesktopsA, HANDLE hwinsta, PVOID lpEnumFunc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumDesktopsW, HANDLE hwinsta, PVOID lpEnumFunc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumWindowStationsA, PVOID lpEnumFunc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumWindowStationsW, PVOID lpEnumFunc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, SetTimer, HWND hWnd, UINT_PTR nIDEvent, UINT uElapse, PVOID lpTimerFunc);
+HOOKDEF_NOTAIL(WINAPI, EnumSystemLocalesA, PVOID lpLocaleEnumProc, DWORD dwFlags);
+HOOKDEF_NOTAIL(WINAPI, EnumSystemLocalesW, PVOID lpLocaleEnumProc, DWORD dwFlags);
+HOOKDEF_NOTAIL(WINAPI, EnumSystemLocalesEx, PVOID lpLocaleEnumProcEx, DWORD dwFlags, LPARAM lParam, PVOID lpReserved);
+HOOKDEF_NOTAIL(WINAPI, EnumDateFormatsA, PVOID lpDateFmtEnumProc, LCID Locale, DWORD dwFlags);
+HOOKDEF_NOTAIL(WINAPI, EnumDateFormatsW, PVOID lpDateFmtEnumProc, LCID Locale, DWORD dwFlags);
+HOOKDEF_NOTAIL(WINAPI, EnumUILanguagesA, PVOID lpUILanguageEnumProc, DWORD dwFlags, LONG_PTR lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumUILanguagesW, PVOID lpUILanguageEnumProc, DWORD dwFlags, LONG_PTR lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumSystemCodePagesA, PVOID lpCodePageEnumProc, DWORD dwFlags);
+HOOKDEF_NOTAIL(WINAPI, EnumSystemCodePagesW, PVOID lpCodePageEnumProc, DWORD dwFlags);
+HOOKDEF_NOTAIL(WINAPI, EnumSystemGeoID, DWORD GeoClass, LONG ParentGeoId, PVOID lpGeoEnumProc);
+HOOKDEF_NOTAIL(WINAPI, EnumSystemLanguageGroupsA, PVOID lpLanguageGroupEnumProc, DWORD dwFlags, LONG_PTR lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumSystemLanguageGroupsW, PVOID lpLanguageGroupEnumProc, DWORD dwFlags, LONG_PTR lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumFontsA, HDC hdc, PVOID lpLogfont, PVOID lpProc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumFontsW, HDC hdc, PVOID lpLogfont, PVOID lpProc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumFontFamiliesA, HDC hdc, PVOID lpLogfont, PVOID lpProc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumFontFamiliesW, HDC hdc, PVOID lpLogfont, PVOID lpProc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, EnumObjects, HDC hdc, int nType, PVOID lpFunc, LPARAM lParam);
+HOOKDEF_NOTAIL(WINAPI, CertEnumSystemStore, DWORD dwFlags, PVOID pvSystemStoreLocationPara, PVOID pvArg, PVOID pfnEnum);
+HOOKDEF_NOTAIL(WINAPI, CertEnumSystemStoreLocation, DWORD dwFlags, PVOID pvArg, PVOID pfnEnum);
 
 HOOKDEF(NTSTATUS, WINAPI, NtCreateTransaction,
   PHANDLE			TransactionHandle,

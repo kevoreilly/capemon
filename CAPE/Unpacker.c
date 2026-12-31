@@ -24,6 +24,7 @@ along with this program.If not, see <http://www.gnu.org/licenses/>.
 #include "Unpacker.h"
 #include "..\alloc.h"
 #include "..\config.h"
+#include "..\lookup.h"
 
 #define MAX_PRETRAMP_SIZE 320
 #define MAX_TRAMP_SIZE 128
@@ -47,6 +48,8 @@ extern void hook_disable();
 extern void hook_enable();
 extern int is_stack_pivoted(void);
 extern BOOL is_in_dll_range(ULONG_PTR addr);
+extern BOOL inside_hook(LPVOID Address);
+extern lookup_t g_dotnet_jit;
 
 extern BOOL DumpPEsInRange(PVOID Buffer, SIZE_T Size);
 extern int DumpMemory(PVOID Buffer, SIZE_T Size);
@@ -373,6 +376,31 @@ void ModloadHandler(HMODULE BaseAddress)
 }
 
 //**************************************************************************************
+void MapViewHandler(PVOID BaseAddress, SIZE_T ViewSize, ULONG Protect)
+//**************************************************************************************
+{
+	// Executable section views mapped into the current process are an
+	// alternative to NtAllocateVirtualMemory/NtProtectVirtualMemory for
+	// obtaining executable memory, so treat them as executable allocations.
+	MEMORY_BASIC_INFORMATION MemInfo;
+
+	if (!BaseAddress || !ViewSize || !(Protect & EXECUTABLE_FLAGS))
+		return;
+
+	if (is_in_dll_range((ULONG_PTR)BaseAddress))
+		return;
+
+	if (!VirtualQuery(BaseAddress, &MemInfo, sizeof(MemInfo)))
+		return;
+
+	// Image views are module loads and are not handled here
+	if (MemInfo.Type == MEM_IMAGE)
+		return;
+
+	AllocationHandler(BaseAddress, ViewSize, MEM_RESERVE | MEM_COMMIT, Protect);
+}
+
+//**************************************************************************************
 void NewThreadHandler(PVOID StartAddress)
 //**************************************************************************************
 {
@@ -390,7 +418,36 @@ void NewThreadHandler(PVOID StartAddress)
 	TrackedRegion = GetTrackedRegion((PVOID)StartAddress);
 
 	if (TrackedRegion == NULL)
-		return;
+	{
+		// The execution target is not in a region we already track, e.g. memory
+		// obtained via direct syscalls or which was already executable. Track it
+		// now if it is committed, executable, non-image memory.
+		MEMORY_BASIC_INFORMATION MemInfo;
+
+		if (inside_hook(StartAddress) || InsideMonitor(NULL, StartAddress))
+			return;
+
+		if (!VirtualQuery(StartAddress, &MemInfo, sizeof(MemInfo)))
+			return;
+
+		if (MemInfo.State != MEM_COMMIT || MemInfo.Type == MEM_IMAGE || !(MemInfo.Protect & EXECUTABLE_FLAGS))
+			return;
+
+		if (MemInfo.AllocationBase == ImageBase || MemInfo.AllocationBase == (PVOID)GetModuleHandle(NULL))
+			return;
+
+		if (lookup_get(&g_dotnet_jit, (ULONG_PTR)MemInfo.AllocationBase, 0))
+			return;
+
+		hook_disable();
+		TrackedRegion = AddTrackedRegion(StartAddress, MemInfo.Protect);
+		hook_enable();
+
+		if (TrackedRegion == NULL)
+			return;
+
+		DebugOutput("NewThreadHandler: Added region at 0x%p to tracked regions list (execution target 0x%p, thread %d).\n", TrackedRegion->AllocationBase, StartAddress, GetCurrentThreadId());
+	}
 
 	if (TrackedRegion->AllocationBase == ImageBase || TrackedRegion->AllocationBase == GetModuleHandle(NULL))
 		return;

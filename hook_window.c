@@ -94,6 +94,8 @@ DWORD WINAPI our_GetClassNameA(
 	return ret;
 }
 
+extern void ExecTargetHandler(PVOID Address);
+
 HOOKDEF(HWND, WINAPI, FindWindowA,
 	__in_opt  LPCTSTR lpClassName,
 	__in_opt  LPCTSTR lpWindowName
@@ -447,13 +449,15 @@ HOOKDEF(LONG_PTR, WINAPI, SetWindowLongPtrW,
 
 }
 
-HOOKDEF(BOOL, WINAPI, EnumWindows,
+// Hooked without a tail so that calls made from within the callback are still
+// logged (see the callback-taking functions in hook_misc.c)
+HOOKDEF_NOTAIL(WINAPI, EnumWindows,
 	_In_  WNDENUMPROC lpEnumFunc,
 	_In_  LPARAM lParam
 ) {
-
-	BOOL ret = Old_EnumWindows(lpEnumFunc, lParam);
-	LOQ_bool("windows", "");
+	DWORD ret = 0;
+	LOQ_void("windows", "p", "Callback", lpEnumFunc);
+	ExecTargetHandler((PVOID)lpEnumFunc);
 	return ret;
 }
 
