@@ -501,7 +501,6 @@ HOOKDEF(NTSTATUS, WINAPI, NtDuplicateObject,
 	if (NT_SUCCESS(ret)) {
 		if (TargetProcessHandle == NtCurrentProcess() && TargetHandle) {
 			handle_duplicate(SourceHandle, *TargetHandle);
-			handle_duplicate(SourceHandle, *TargetHandle);
 		}
 		if (SourceProcessHandle == NtCurrentProcess() && (Options & DUPLICATE_CLOSE_SOURCE)) {
 			remove_file_from_log_tracking(SourceHandle);
