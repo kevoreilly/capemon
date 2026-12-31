@@ -28,8 +28,23 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "lookup.h"
 #include "hook_file.h"
 #include "config.h"
+#include "alloc.h"
 
 #define DUMP_FILE_MASK ((GENERIC_ALL | GENERIC_WRITE | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA | FILE_APPEND_DATA | MAXIMUM_ALLOWED) & ~SYNCHRONIZE)
+
+#ifndef FILE_DELETE_ON_CLOSE
+#define FILE_DELETE_ON_CLOSE 0x00001000
+#endif
+// not in ntapi.h's FILE_INFORMATION_CLASS
+#define FILE_DISPOSITION_EX_CLASS ((FILE_INFORMATION_CLASS)64)
+// FILE_DISPOSITION_INFORMATION_EX flags
+#define DISPOSITION_DELETE 0x00000001
+#define DISPOSITION_ON_CLOSE 0x00000008
+#define DELETED_CAPTURE_MAX (100 * 1024 * 1024)
+
+extern char *GetResultsPath(char *FolderName);
+// defined in hook_misc.c; NULL when the active hook set doesn't hook it
+extern NTSTATUS (WINAPI *Old_NtClose)(HANDLE Handle);
 
 // length of a hardcoded unicode string
 #define UNILEN(x) (sizeof(x) / sizeof(wchar_t) - 1)
@@ -50,8 +65,17 @@ typedef struct _file_log_t {
 	unsigned int write_count;
 } file_log_t;
 
+// a file handle through which the file is going to be deleted
+typedef struct _delete_record_t {
+	HANDLE reader;		// our own read handle, opened while the file can still be opened
+	BOOLEAN on_close;	// delete-on-close
+	BOOLEAN pending;	// delete disposition set
+	wchar_t path[0];
+} delete_record_t;
+
 static lookup_t g_files;
 static lookup_t g_file_logs;
+static lookup_t g_delete_files;
 
 static void new_file(const UNICODE_STRING *obj);
 
@@ -271,6 +295,178 @@ static void handle_new_file(HANDLE file_handle, const OBJECT_ATTRIBUTES *obj)
 	set_lasterrors(&lasterror);
 }
 
+// Returns the record for this handle, creating it if need be. Must be called
+// before the file becomes delete-pending, as it can't be reopened afterwards.
+static delete_record_t *track_delete(HANDLE file_handle)
+{
+	delete_record_t *d;
+	wchar_t *name, *path;
+	HANDLE reader;
+	lasterror_t lasterror;
+
+	get_lasterrors(&lasterror);
+
+	d = lookup_get(&g_delete_files, (ULONG_PTR)file_handle, NULL);
+	// without an NtClose hook (min_hooks) our reader would never be released
+	if (d == NULL && Old_NtClose != NULL && dropped_count < g_config.dropped_limit) {
+		name = path_scratch_acquire();
+		path = path_scratch_acquire();
+		hook_disable();
+		// reopening a pipe would connect a new instance, so disk files only
+		if (name && path && GetFileType(file_handle) == FILE_TYPE_DISK) {
+			// fails harmlessly for directories
+			reader = ReOpenFile(file_handle, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+			if (reader != INVALID_HANDLE_VALUE) {
+				path_from_handle(file_handle, name, 32768);
+				ensure_absolute_unicode_path(path, name);
+				d = lookup_add(&g_delete_files, (ULONG_PTR)file_handle,
+					(unsigned int)(sizeof(delete_record_t) + (wcslen(path) + 1) * sizeof(wchar_t)));
+				if (d) {
+					d->reader = reader;
+					wcscpy(d->path, path);
+				}
+				else
+					CloseHandle(reader);
+			}
+		}
+		hook_enable();
+		path_scratch_release(path);
+		path_scratch_release(name);
+	}
+
+	set_lasterrors(&lasterror);
+	return d;
+}
+
+static void set_delete_state(delete_record_t *d, ULONG flags)
+{
+	if (d == NULL)
+		return;
+	if (flags & DISPOSITION_ON_CLOSE)
+		d->on_close = !!(flags & DISPOSITION_DELETE);
+	else
+		d->pending = !!(flags & DISPOSITION_DELETE);
+}
+
+static BOOL get_disposition_flags(const void *info, ULONG length, BOOL extended, ULONG *flags)
+{
+	__try {
+		if (info && !extended && length >= sizeof(BOOLEAN)) {
+			*flags = *(const BOOLEAN *)info ? DISPOSITION_DELETE : 0;
+			return TRUE;
+		}
+		if (info && extended && length >= sizeof(ULONG)) {
+			*flags = *(const ULONG *)info;
+			return TRUE;
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		;
+	}
+	return FALSE;
+}
+
+// Copy what the reader sees into the results folder; the analyzer uploads and removes it
+static BOOL stage_deleted_file(HANDLE reader, char *staged)
+{
+	char *folder, *buffer;
+	HANDLE out;
+	DWORD read, written, total = 0;
+	LARGE_INTEGER start;
+	BOOL ret = FALSE;
+
+	folder = GetResultsPath("deleted");
+	buffer = malloc(0x10000);
+	// GetTempFileName creates the file, giving us a unique name
+	if (folder && buffer && GetTempFileNameA(folder, "del", 0, staged)) {
+		out = CreateFileA(staged, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (out != INVALID_HANDLE_VALUE) {
+			start.QuadPart = 0;
+			SetFilePointerEx(reader, start, NULL, FILE_BEGIN);
+			ret = TRUE;
+			while (total < DELETED_CAPTURE_MAX && ReadFile(reader, buffer, 0x10000, &read, NULL) && read) {
+				if (!WriteFile(out, buffer, read, &written, NULL) || written != read) {
+					ret = FALSE;
+					break;
+				}
+				total += read;
+			}
+			CloseHandle(out);
+		}
+		if (!ret)
+			DeleteFileA(staged);
+	}
+
+	if (buffer)
+		free(buffer);
+	if (folder)
+		free(folder);
+	return ret;
+}
+
+// The handle has been closed (or the process is exiting): capture if it was deleting
+static void release_delete_record(HANDLE file_handle)
+{
+	delete_record_t *d;
+	char staged[MAX_PATH];
+	BOOL captured = FALSE;
+	lasterror_t lasterror;
+
+	get_lasterrors(&lasterror);
+
+	d = lookup_get(&g_delete_files, (ULONG_PTR)file_handle, NULL);
+	if (d != NULL) {
+		lookup_del(&g_delete_files, (ULONG_PTR)file_handle);
+		hook_disable();
+		if (d->reader != INVALID_HANDLE_VALUE) {
+			if ((d->on_close || d->pending) && dropped_count < g_config.dropped_limit)
+				captured = stage_deleted_file(d->reader, staged);
+			// close before notifying, so that the delete has completed
+			CloseHandle(d->reader);
+		}
+		hook_enable();
+		if (captured) {
+			pipe("FILE_CAPTURE:%d,%z|%Z", GetCurrentProcessId(), staged, d->path);
+			dropped_count++;
+		}
+	}
+
+	set_lasterrors(&lasterror);
+}
+
+static void duplicate_delete_record(HANDLE old_handle, HANDLE new_handle)
+{
+	delete_record_t *d, *copy;
+	unsigned int size;
+	lasterror_t lasterror;
+
+	get_lasterrors(&lasterror);
+
+	d = lookup_get(&g_delete_files, (ULONG_PTR)old_handle, &size);
+	if (d != NULL && lookup_get(&g_delete_files, (ULONG_PTR)new_handle, NULL) == NULL) {
+		copy = lookup_add(&g_delete_files, (ULONG_PTR)new_handle, size);
+		if (copy != NULL) {
+			memcpy(copy, d, size);
+			// each record owns, and closes, its own reader
+			hook_disable();
+			if (!DuplicateHandle(GetCurrentProcess(), d->reader, GetCurrentProcess(), &copy->reader, 0, FALSE, DUPLICATE_SAME_ACCESS))
+				copy->reader = INVALID_HANDLE_VALUE;
+			hook_enable();
+		}
+	}
+
+	set_lasterrors(&lasterror);
+}
+
+// No capture possible: just notify the analyzer, as before
+static void notify_uncaptured_delete(const wchar_t *path)
+{
+	if (dropped_count < g_config.dropped_limit) {
+		pipe("FILE_DEL:%d,%Z", GetCurrentProcessId(), path);
+		dropped_count++;
+	}
+}
+
 // XXX: if we ever track entries which contain pointers themselves that use runtime allocation
 // this needs to be rewritten, sufficient for now for file_log_t and file_record_t
 static void __handle_duplicate(lookup_t *d, HANDLE old_handle, HANDLE new_handle)
@@ -296,6 +492,7 @@ void handle_duplicate(HANDLE old_handle, HANDLE new_handle)
 {
 	__handle_duplicate(&g_file_logs, old_handle, new_handle);
 	__handle_duplicate(&g_files, old_handle, new_handle);
+	duplicate_delete_record(old_handle, new_handle);
 }
 
 void file_close(HANDLE file_handle)
@@ -304,6 +501,8 @@ void file_close(HANDLE file_handle)
 	file_record_t *r;
 
 	get_lasterrors(&lasterror);
+
+	release_delete_record(file_handle);
 
 	r = lookup_get(&g_files, (ULONG_PTR)file_handle, NULL);
 	if (r != NULL) {
@@ -332,6 +531,10 @@ void file_handle_terminate()
 		return;
 
 	get_lasterrors(&lasterror);
+
+	// lookup_del doesn't free entries, so p->next stays valid
+	for (p = (entry_t*)g_delete_files.root; p != NULL; p = p->next)
+		release_delete_record((HANDLE)p->id);
 
 	for (p = (entry_t*)&(g_files.root); p != NULL; p = p->next) {
 		if (p->id) {
@@ -412,6 +615,8 @@ HOOKDEF(NTSTATUS, WINAPI, NtCreateFile,
 		if ((DesiredAccess & DUMP_FILE_MASK) && !(FileAttributes & FILE_ATTRIBUTE_TEMPORARY))
 			handle_new_file(*FileHandle, ObjectAttributes);
 		add_file_to_log_tracking(*FileHandle);
+		if (CreateOptions & FILE_DELETE_ON_CLOSE)
+			set_delete_state(track_delete(*FileHandle), DISPOSITION_DELETE | DISPOSITION_ON_CLOSE);
 	}
 	return ret;
 }
@@ -441,6 +646,8 @@ HOOKDEF(NTSTATUS, WINAPI, NtOpenFile,
 		add_file_to_log_tracking(*FileHandle);
 		if (DesiredAccess & DUMP_FILE_MASK)
 			handle_new_file(*FileHandle, ObjectAttributes);
+		if (OpenOptions & FILE_DELETE_ON_CLOSE)
+			set_delete_state(track_delete(*FileHandle), DISPOSITION_DELETE | DISPOSITION_ON_CLOSE);
 	}
 
 	return ret;
@@ -1119,20 +1326,21 @@ HOOKDEF(NTSTATUS, WINAPI, NtSetInformationFile,
 	wchar_t *absolutepath = path_scratch_acquire();
 	wchar_t *renamepath = path_scratch_acquire();
 	NTSTATUS ret;
+	delete_record_t *d = NULL;
+	ULONG flags = 0;
+	BOOL disposition = FALSE;
 
 	path_from_handle(FileHandle, fname, 32768);
 	ensure_absolute_unicode_path(absolutepath, fname);
 
-	if (FileInformation != NULL && Length == sizeof(BOOLEAN) &&
-			FileInformationClass == FileDispositionInformation &&
-			dropped_count < g_config.dropped_limit &&
-			*(BOOLEAN *) FileInformation != FALSE) {
-#ifdef DEBUG_COMMENTS
-		DebugOutput("NtSetInformationFile: FILE_DEL %ws\n", absolutepath);
-#endif
-		pipe("FILE_DEL:%d,%Z", GetCurrentProcessId(), absolutepath);
-		dropped_count++;
-	}
+	if (FileInformationClass == FileDispositionInformation || FileInformationClass == FILE_DISPOSITION_EX_CLASS)
+		disposition = get_disposition_flags(FileInformation, Length, FileInformationClass == FILE_DISPOSITION_EX_CLASS, &flags);
+
+	if (disposition)
+		d = (flags & DISPOSITION_DELETE) ? track_delete(FileHandle) : lookup_get(&g_delete_files, (ULONG_PTR)FileHandle, NULL);
+
+	if (disposition && (flags & DISPOSITION_DELETE) && d == NULL)
+		notify_uncaptured_delete(absolutepath);
 
 	if (FileInformation != NULL && FileInformationClass == FileRenameInformation) {
 		wcsncpy(fname, ((FILE_RENAME_INFORMATION*)FileInformation)->FileName, ((FILE_RENAME_INFORMATION*)FileInformation)->FileNameLength/sizeof(WCHAR));
@@ -1142,6 +1350,9 @@ HOOKDEF(NTSTATUS, WINAPI, NtSetInformationFile,
 
 	ret = Old_NtSetInformationFile(FileHandle, IoStatusBlock,
 		FileInformation, Length, FileInformationClass);
+
+	if (disposition && NT_SUCCESS(ret))
+		set_delete_state(d, flags);
 
 	if (FileInformation != NULL && FileInformationClass == FileRenameInformation) {
 		if (NT_SUCCESS(ret) && dropped_count < g_config.dropped_limit) {
@@ -1959,23 +2170,34 @@ HOOKDEF(BOOL, WINAPI, SetFileInformationByHandle,
 	_In_		LPVOID                    lpFileInformation,
 	_In_		DWORD                     dwBufferSize
 ) {
-	if (FileInformationClass == FileDispositionInfo && dropped_count < g_config.dropped_limit) {
+	delete_record_t *d = NULL;
+	ULONG flags = 0;
+	BOOL disposition = FALSE;
+	// FileDispositionInfoEx is 21; older SDKs don't name it
+	BOOL extended = (int)FileInformationClass == 21;
+
+	if (FileInformationClass == FileDispositionInfo || extended)
+		disposition = get_disposition_flags(lpFileInformation, dwBufferSize, extended, &flags);
+
+	if (disposition)
+		d = (flags & DISPOSITION_DELETE) ? track_delete(hFile) : lookup_get(&g_delete_files, (ULONG_PTR)hFile, NULL);
+
+	if (disposition && (flags & DISPOSITION_DELETE) && d == NULL) {
 		wchar_t *fname = path_scratch_acquire();
 		wchar_t *path = path_scratch_acquire();
-
-		path_from_handle(hFile, fname, 32768);
-		ensure_absolute_unicode_path(path, fname);
-#ifdef DEBUG_COMMENTS
-		DebugOutput("SetFileInformationByHandle: FILE_DEL %ws\n", path);
-#endif
-		pipe("FILE_DEL:%d,%Z", GetCurrentProcessId(), path);
-		dropped_count++;
-
-		path_scratch_release(fname);
+		if (fname && path) {
+			path_from_handle(hFile, fname, 32768);
+			ensure_absolute_unicode_path(path, fname);
+			notify_uncaptured_delete(path);
+		}
 		path_scratch_release(path);
+		path_scratch_release(fname);
 	}
 
 	BOOL ret = Old_SetFileInformationByHandle(hFile, FileInformationClass, lpFileInformation, dwBufferSize);
+
+	if (disposition && ret)
+		set_delete_state(d, flags);
 
 	return ret;
 }
