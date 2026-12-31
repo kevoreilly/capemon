@@ -35,6 +35,30 @@ extern _RtlNtStatusToDosError pRtlNtStatusToDosError;
 extern void DebugOutput(_In_ LPCTSTR lpOutputString, ...);
 extern void NtContinueHandler(PCONTEXT ThreadContext);
 extern void ProcessMessage(DWORD ProcessId, DWORD ThreadId);
+extern void NewThreadHandler(PVOID StartAddress);
+extern BOOLEAN g_dll_main_complete;
+
+// Fibers created with a start address outside known modules, keyed by fiber
+// address, so that the start address can be processed on the first switch
+lookup_t g_fiber_starts;
+
+// Pass an address to which execution is about to be (or may later be)
+// transferred to the unpacker, preserving last error for the caller
+void ExecTargetHandler(PVOID Address)
+{
+	lasterror_t lasterror;
+
+	if (!g_config.unpacker || !g_dll_main_complete || !Address)
+		return;
+
+	get_lasterrors(&lasterror);
+
+	// as with caller_dispatch(), avoid scans and dumps while the loader lock is held unless configured
+	if (g_config.loaderlock_scans || !loader_lock_held())
+		NewThreadHandler(Address);
+
+	set_lasterrors(&lasterror);
+}
 extern BOOL BreakpointsSet;
 extern BOOL BreakpointCallback(PBREAKPOINTINFO pBreakpointInfo, struct _EXCEPTION_POINTERS* ExceptionInfo);
 extern BOOL inside_hook(LPVOID Address);
@@ -126,8 +150,14 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueueApcThread,
 	if (module_name)
 		free(module_name);
 
-	if (NT_SUCCESS(ret))
+	if (NT_SUCCESS(ret)) {
+		if (pid == GetCurrentProcessId()) {
+			ExecTargetHandler((PVOID)ApcRoutine);
+			// QueueUserAPC passes the user's routine as the first argument to ntdll!RtlDispatchAPC
+			ExecTargetHandler(ApcRoutineContext);
+		}
 		disable_sleep_skip();
+	}
 
 	return ret;
 }
@@ -164,8 +194,59 @@ HOOKDEF(NTSTATUS, WINAPI, NtQueueApcThreadEx,
 	if (module_name)
 		free(module_name);
 
-	if (NT_SUCCESS(ret))
+	if (NT_SUCCESS(ret)) {
+		if (pid == GetCurrentProcessId()) {
+			ExecTargetHandler((PVOID)ApcRoutine);
+			// QueueUserAPC passes the user's routine as the first argument to ntdll!RtlDispatchAPC
+			ExecTargetHandler(ApcRoutineContext);
+		}
 		disable_sleep_skip();
+	}
+
+	return ret;
+}
+
+HOOKDEF(NTSTATUS, WINAPI, NtQueueApcThreadEx2,
+	__in HANDLE ThreadHandle,
+	__in_opt HANDLE UserApcReserveHandle,
+	__in ULONG QueueUserApcFlags,
+	__in PIO_APC_ROUTINE ApcRoutine,
+	__in_opt PVOID ApcRoutineContext,
+	__in_opt PIO_STATUS_BLOCK ApcStatusBlock,
+	__in_opt PVOID ApcReserved
+) {
+	DWORD pid = pid_from_thread_handle(ThreadHandle);
+	DWORD tid = tid_from_thread_handle(ThreadHandle);
+	char *module_name = NULL, *function_name = NULL;
+	unsigned int offset;
+	NTSTATUS ret;
+
+	if (pid != GetCurrentProcessId())
+		ProcessMessage(pid, 0);
+
+	ret = Old_NtQueueApcThreadEx2(ThreadHandle, UserApcReserveHandle, QueueUserApcFlags, ApcRoutine, ApcRoutineContext, ApcStatusBlock, ApcReserved);
+
+	module_name = convert_address_to_dll_name_and_offset((ULONG_PTR)ApcRoutine, &offset);
+	function_name = GetExportNameByAddress((PVOID)ApcRoutine);
+
+	if (function_name && module_name)
+		LOQ_ntstatus("threading", "iiphpss", "ProcessId", pid, "ThreadId", tid, "ThreadHandle", ThreadHandle, "ApcFlags", QueueUserApcFlags, "ApcRoutine", ApcRoutine, "Module", module_name, "Name", function_name);
+	else if (module_name)
+		LOQ_ntstatus("threading", "iiphps", "ProcessId", pid, "ThreadId", tid, "ThreadHandle", ThreadHandle, "ApcFlags", QueueUserApcFlags, "ApcRoutine", ApcRoutine, "Module", module_name);
+	else
+		LOQ_ntstatus("threading", "iiphp", "ProcessId", pid, "ThreadId", tid, "ThreadHandle", ThreadHandle, "ApcFlags", QueueUserApcFlags, "ApcRoutine", ApcRoutine);
+
+	if (module_name)
+		free(module_name);
+
+	if (NT_SUCCESS(ret)) {
+		if (pid == GetCurrentProcessId()) {
+			ExecTargetHandler((PVOID)ApcRoutine);
+			// QueueUserAPC passes the user's routine as the first argument to ntdll!RtlDispatchAPC
+			ExecTargetHandler(ApcRoutineContext);
+		}
+		disable_sleep_skip();
+	}
 
 	return ret;
 }
@@ -429,6 +510,22 @@ HOOKDEF(NTSTATUS, WINAPI, NtSetContextThread,
 	SetThreadContextHandler(ThreadHandle, Context);
 
 	NTSTATUS ret = Old_NtSetContextThread(ThreadHandle, Context);
+
+	// A thread in this process redirected to a new instruction pointer (or, for
+	// a thread not yet started, a new start address in rcx/eax)
+	if (NT_SUCCESS(ret) && Context && pid == GetCurrentProcessId()) {
+#ifdef _WIN64
+		if ((Context->ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL)
+			ExecTargetHandler((PVOID)Context->Rip);
+		if ((Context->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER)
+			ExecTargetHandler((PVOID)Context->Rcx);
+#else
+		if ((Context->ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL)
+			ExecTargetHandler((PVOID)Context->Eip);
+		if ((Context->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER)
+			ExecTargetHandler((PVOID)Context->Eax);
+#endif
+	}
 
 	if (!go_runtime_thread_op(pid, tid)) {
 		if (Context && (Context->ContextFlags & (CONTEXT_CONTROL | CONTEXT_INTEGER)) == (CONTEXT_CONTROL | CONTEXT_INTEGER))
@@ -1037,6 +1134,97 @@ HOOKDEF_NOTAIL(WINAPI, RtlUserThreadStart,
 ) {
 	NTSTATUS ret = 0;
 	LOQ_void("threading", "pp", "StartAddress", lpStartAddress, "Parameter", lpParameter);
+	// Every thread in this process starts here regardless of how it was
+	// created (including via direct syscalls which bypass the hooks above)
+	ExecTargetHandler((PVOID)lpStartAddress);
+	return ret;
+}
+
+static void FiberCreated(LPVOID Fiber, PVOID StartAddress)
+{
+	lasterror_t lasterror;
+	PVOID *Entry;
+
+	if (!g_config.unpacker || !Fiber || !StartAddress || is_in_dll_range((ULONG_PTR)StartAddress))
+		return;
+
+	get_lasterrors(&lasterror);
+
+	// Remember the start address so it can be processed again when the fiber is
+	// first switched to, by which time the target may have been decoded
+	Entry = (PVOID *)lookup_get(&g_fiber_starts, (ULONG_PTR)Fiber, NULL);
+	if (!Entry)
+		Entry = (PVOID *)lookup_add(&g_fiber_starts, (ULONG_PTR)Fiber, sizeof(PVOID));
+	if (Entry)
+		*Entry = StartAddress;
+
+	set_lasterrors(&lasterror);
+
+	ExecTargetHandler(StartAddress);
+}
+
+HOOKDEF(LPVOID, WINAPI, CreateFiber,
+	__in		SIZE_T dwStackSize,
+	__in		LPFIBER_START_ROUTINE lpStartAddress,
+	__in_opt	LPVOID lpParameter
+) {
+	LPVOID ret = Old_CreateFiber(dwStackSize, lpStartAddress, lpParameter);
+	LOQ_nonnull("threading", "ppp", "StartAddress", lpStartAddress, "Parameter", lpParameter, "Fiber", ret);
+	FiberCreated(ret, (PVOID)lpStartAddress);
+	return ret;
+}
+
+HOOKDEF(LPVOID, WINAPI, CreateFiberEx,
+	__in		SIZE_T dwStackCommitSize,
+	__in		SIZE_T dwStackReserveSize,
+	__in		DWORD dwFlags,
+	__in		LPFIBER_START_ROUTINE lpStartAddress,
+	__in_opt	LPVOID lpParameter
+) {
+	LPVOID ret = Old_CreateFiberEx(dwStackCommitSize, dwStackReserveSize, dwFlags, lpStartAddress, lpParameter);
+	LOQ_nonnull("threading", "ppph", "StartAddress", lpStartAddress, "Parameter", lpParameter, "Fiber", ret, "Flags", dwFlags);
+	FiberCreated(ret, (PVOID)lpStartAddress);
+	return ret;
+}
+
+// SwitchToFiber is a user-mode context switch which does not return to its
+// caller until the fiber is switched back, so it is hooked without a tail and
+// only acts (and logs) on the first switch to a fiber recorded above.
+HOOKDEF_NOTAIL(WINAPI, SwitchToFiber,
+	__in	LPVOID lpFiber
+) {
+	DWORD ret = 0;
+	lasterror_t lasterror;
+	PVOID *Entry, StartAddress;
+
+	get_lasterrors(&lasterror);
+
+	Entry = (PVOID *)lookup_get(&g_fiber_starts, (ULONG_PTR)lpFiber, NULL);
+	if (Entry) {
+		StartAddress = *Entry;
+		lookup_del(&g_fiber_starts, (ULONG_PTR)lpFiber);
+		LOQ_void("threading", "pp", "Fiber", lpFiber, "StartAddress", StartAddress);
+		ExecTargetHandler(StartAddress);
+	}
+
+	set_lasterrors(&lasterror);
+
+	return ret;
+}
+
+HOOKDEF_NOTAIL(WINAPI, DeleteFiber,
+	__in	LPVOID lpFiber
+) {
+	DWORD ret = 0;
+	lasterror_t lasterror;
+
+	get_lasterrors(&lasterror);
+
+	if (lookup_get(&g_fiber_starts, (ULONG_PTR)lpFiber, NULL))
+		lookup_del(&g_fiber_starts, (ULONG_PTR)lpFiber);
+
+	set_lasterrors(&lasterror);
+
 	return ret;
 }
 

@@ -37,6 +37,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define MAX_CLIPBOARD_BUFFER_OF_INTEREST 256
 extern char *our_process_name;
 extern void ProcessMessage(DWORD ProcessId, DWORD ThreadId);
+extern void ExecTargetHandler(PVOID Address);
 extern const char* GetLanguageName(LANGID langID);
 
 extern BOOL TraceRunning;
@@ -182,6 +183,9 @@ HOOKDEF(PVOID, WINAPI, RtlAddVectoredExceptionHandler,
 		ret = Old_RtlAddVectoredExceptionHandler(First, Handler);
 
 	LOQ_nonnull("hooking", "ip", "First", First, "Handler", Handler);
+
+	if (ret)
+		ExecTargetHandler((PVOID)Handler);
 
 	return ret;
 }
@@ -1663,6 +1667,7 @@ HOOKDEF(BOOL, WINAPI, EnumResourceTypesExA,
 		"Flags", dwFlags,
 		"LangId", LangId
 	);
+	ExecTargetHandler((PVOID)lpEnumFunc);
 	return Old_EnumResourceTypesExA(hModule, lpEnumFunc, lParam, dwFlags, LangId);;
 }
 
@@ -1681,6 +1686,7 @@ HOOKDEF(BOOL, WINAPI, EnumResourceTypesExW,
 		"Flags", dwFlags,
 		"LangId", LangId
 	);
+	ExecTargetHandler((PVOID)lpEnumFunc);
 	return Old_EnumResourceTypesExW(hModule, lpEnumFunc, lParam, dwFlags, LangId);;
 }
 
@@ -1697,6 +1703,7 @@ HOOKDEF(BOOL, WINAPI, EnumCalendarInfoA,
 		"Calendar", Calendar,
 		"CalType", CalType
 	);
+	ExecTargetHandler((PVOID)lpCalInfoEnumProc);
 	return Old_EnumCalendarInfoA(lpCalInfoEnumProc, Locale, Calendar, CalType);
 }
 
@@ -1713,6 +1720,7 @@ HOOKDEF(BOOL, WINAPI, EnumCalendarInfoW,
 		"Calendar", Calendar,
 		"CalType", CalType
 	);
+	ExecTargetHandler((PVOID)lpCalInfoEnumProc);
 	return Old_EnumCalendarInfoW(lpCalInfoEnumProc, Locale, Calendar, CalType);
 }
 
@@ -1727,6 +1735,7 @@ HOOKDEF(BOOL, WINAPI, EnumTimeFormatsA,
 		"Locale", Locale,
 		"Flags", dwFlags
 	);
+	ExecTargetHandler((PVOID)lpTimeFmtEnumProc);
 	return Old_EnumTimeFormatsA(lpTimeFmtEnumProc, Locale, dwFlags);
 }
 
@@ -1741,6 +1750,7 @@ HOOKDEF(BOOL, WINAPI, EnumTimeFormatsW,
 		"Locale", Locale,
 		"Flags", dwFlags
 	);
+	ExecTargetHandler((PVOID)lpTimeFmtEnumProc);
 	return Old_EnumTimeFormatsW(lpTimeFmtEnumProc, Locale, dwFlags);
 }
 
@@ -1848,13 +1858,60 @@ HOOKDEF(HANDLE, WINAPI, HeapCreate,
 	return ret;
 }
 
-HOOKDEF(BOOL, WINAPI, FlsAlloc,
+HOOKDEF(DWORD, WINAPI, FlsAlloc,
 	_In_ PFLS_CALLBACK_FUNCTION lpCallback
 ) {
-	BOOL ret = Old_FlsAlloc(lpCallback);
-	LOQ_bool("misc", "p", "Callback", lpCallback);
+	DWORD ret = Old_FlsAlloc(lpCallback);
+	_LOQ(ret != FLS_OUT_OF_INDEXES, "misc", "pi", "Callback", lpCallback, "Index", ret);
+	// the callback is invoked on FlsFree, fiber deletion and thread exit
+	if (ret != FLS_OUT_OF_INDEXES)
+		ExecTargetHandler((PVOID)lpCallback);
 	return ret;
 }
+
+// Functions which take a caller-supplied callback and can therefore be used
+// to transfer execution to shellcode without creating a thread. These are
+// hooked without a tail: the callback address is passed to the unpacker and
+// the original function is then executed with no hook frame on the stack, so
+// that calls made from within the callback are still logged.
+#define EXEC_CALLBACK_HOOKDEF(apiname, callback, ...) \
+	HOOKDEF_NOTAIL(WINAPI, apiname, __VA_ARGS__) { \
+		DWORD ret = 0; \
+		if (callback) { \
+			LOQ_void("misc", "p", "Callback", callback); \
+			ExecTargetHandler((PVOID)callback); \
+		} \
+		return ret; \
+	}
+
+EXEC_CALLBACK_HOOKDEF(EnumChildWindows, lpEnumFunc, HWND hWndParent, PVOID lpEnumFunc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumDesktopWindows, lpfn, HANDLE hDesktop, PVOID lpfn, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumThreadWindows, lpfn, DWORD dwThreadId, PVOID lpfn, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumDisplayMonitors, lpfnEnum, HDC hdc, PVOID lprcClip, PVOID lpfnEnum, LPARAM dwData)
+EXEC_CALLBACK_HOOKDEF(EnumDesktopsA, lpEnumFunc, HANDLE hwinsta, PVOID lpEnumFunc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumDesktopsW, lpEnumFunc, HANDLE hwinsta, PVOID lpEnumFunc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumWindowStationsA, lpEnumFunc, PVOID lpEnumFunc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumWindowStationsW, lpEnumFunc, PVOID lpEnumFunc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(SetTimer, lpTimerFunc, HWND hWnd, UINT_PTR nIDEvent, UINT uElapse, PVOID lpTimerFunc)
+EXEC_CALLBACK_HOOKDEF(EnumSystemLocalesA, lpLocaleEnumProc, PVOID lpLocaleEnumProc, DWORD dwFlags)
+EXEC_CALLBACK_HOOKDEF(EnumSystemLocalesW, lpLocaleEnumProc, PVOID lpLocaleEnumProc, DWORD dwFlags)
+EXEC_CALLBACK_HOOKDEF(EnumSystemLocalesEx, lpLocaleEnumProcEx, PVOID lpLocaleEnumProcEx, DWORD dwFlags, LPARAM lParam, PVOID lpReserved)
+EXEC_CALLBACK_HOOKDEF(EnumDateFormatsA, lpDateFmtEnumProc, PVOID lpDateFmtEnumProc, LCID Locale, DWORD dwFlags)
+EXEC_CALLBACK_HOOKDEF(EnumDateFormatsW, lpDateFmtEnumProc, PVOID lpDateFmtEnumProc, LCID Locale, DWORD dwFlags)
+EXEC_CALLBACK_HOOKDEF(EnumUILanguagesA, lpUILanguageEnumProc, PVOID lpUILanguageEnumProc, DWORD dwFlags, LONG_PTR lParam)
+EXEC_CALLBACK_HOOKDEF(EnumUILanguagesW, lpUILanguageEnumProc, PVOID lpUILanguageEnumProc, DWORD dwFlags, LONG_PTR lParam)
+EXEC_CALLBACK_HOOKDEF(EnumSystemCodePagesA, lpCodePageEnumProc, PVOID lpCodePageEnumProc, DWORD dwFlags)
+EXEC_CALLBACK_HOOKDEF(EnumSystemCodePagesW, lpCodePageEnumProc, PVOID lpCodePageEnumProc, DWORD dwFlags)
+EXEC_CALLBACK_HOOKDEF(EnumSystemGeoID, lpGeoEnumProc, DWORD GeoClass, LONG ParentGeoId, PVOID lpGeoEnumProc)
+EXEC_CALLBACK_HOOKDEF(EnumSystemLanguageGroupsA, lpLanguageGroupEnumProc, PVOID lpLanguageGroupEnumProc, DWORD dwFlags, LONG_PTR lParam)
+EXEC_CALLBACK_HOOKDEF(EnumSystemLanguageGroupsW, lpLanguageGroupEnumProc, PVOID lpLanguageGroupEnumProc, DWORD dwFlags, LONG_PTR lParam)
+EXEC_CALLBACK_HOOKDEF(EnumFontsA, lpProc, HDC hdc, PVOID lpLogfont, PVOID lpProc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumFontsW, lpProc, HDC hdc, PVOID lpLogfont, PVOID lpProc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumFontFamiliesA, lpProc, HDC hdc, PVOID lpLogfont, PVOID lpProc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumFontFamiliesW, lpProc, HDC hdc, PVOID lpLogfont, PVOID lpProc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(EnumObjects, lpFunc, HDC hdc, int nType, PVOID lpFunc, LPARAM lParam)
+EXEC_CALLBACK_HOOKDEF(CertEnumSystemStore, pfnEnum, DWORD dwFlags, PVOID pvSystemStoreLocationPara, PVOID pvArg, PVOID pfnEnum)
+EXEC_CALLBACK_HOOKDEF(CertEnumSystemStoreLocation, pfnEnum, DWORD dwFlags, PVOID pvArg, PVOID pfnEnum)
 
 HOOKDEF(BOOL, WINAPI, FlsSetValue,
 	_In_	 DWORD dwFlsIndex,

@@ -39,6 +39,7 @@ extern void DebugOutput(_In_ LPCTSTR lpOutputString, ...);
 extern void ErrorOutput(_In_ LPCTSTR lpOutputString, ...);
 extern struct TrackedRegion *TrackedRegionList;
 extern void AllocationHandler(PVOID BaseAddress, SIZE_T RegionSize, ULONG AllocationType, ULONG Protect);
+extern void MapViewHandler(PVOID BaseAddress, SIZE_T ViewSize, ULONG Protect);
 extern void DebuggerAllocationHandler(PVOID BaseAddress, SIZE_T RegionSize, ULONG Protect);
 extern void ProtectionHandler(PVOID BaseAddress, ULONG Protect, PULONG OldProtect);
 extern void FreeHandler(PVOID BaseAddress), ProcessMessage(DWORD ProcessId, DWORD ThreadId);
@@ -868,6 +869,12 @@ HOOKDEF(NTSTATUS, WINAPI, NtMapViewOfSection,
 	if (NT_SUCCESS(ret)) {
 		if (g_config.injection)
 			MapSectionViewHandler(ProcessHandle, SectionHandle, *BaseAddress, *ViewSize);
+		if (g_config.unpacker && pid == GetCurrentProcessId()) {
+			lasterror_t lasterror;
+			get_lasterrors(&lasterror);
+			MapViewHandler(*BaseAddress, *ViewSize, Win32Protect);
+			set_lasterrors(&lasterror);
+		}
 		if (!g_config.single_process && pid != GetCurrentProcessId()) {
 			ProcessMessage(pid, 0);
 			disable_sleep_skip();
@@ -901,6 +908,12 @@ HOOKDEF(NTSTATUS, WINAPI, NtMapViewOfSectionEx,
 	if (NT_SUCCESS(ret)) {
 		if (g_config.injection)
 			MapSectionViewHandler(ProcessHandle, SectionHandle, *BaseAddress, *ViewSize);
+		if (g_config.unpacker && pid == GetCurrentProcessId()) {
+			lasterror_t lasterror;
+			get_lasterrors(&lasterror);
+			MapViewHandler(*BaseAddress, *ViewSize, Win32Protect);
+			set_lasterrors(&lasterror);
+		}
 		if (!g_config.single_process && pid != GetCurrentProcessId()) {
 			ProcessMessage(pid, 0);
 			disable_sleep_skip();

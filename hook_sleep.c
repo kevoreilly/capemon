@@ -62,6 +62,8 @@ void disable_sleep_skip()
 	}
 }
 
+extern void ExecTargetHandler(PVOID Address);
+
 HOOKDEF(NTSTATUS, WINAPI, NtWaitForSingleObject,
 	__in	HANDLE Handle,
 	__in	BOOLEAN Alertable,
@@ -643,6 +645,8 @@ HOOKDEF(BOOL, WINAPI, CreateTimerQueueTimer,
 ) {
 	BOOL ret = Old_CreateTimerQueueTimer(phNewTimer, TimerQueue, Callback, Parameter, DueTime, Period, Flags);
 	LOQ_bool("system", "Pphhiii", "phNewTimer", phNewTimer, "TimerQueue", TimerQueue, "Callback", Callback, "Parameter", Parameter, "DueTime", DueTime, "Period", Period, "Flags", Flags);
+	if (ret)
+		ExecTargetHandler((PVOID)Callback);
 	return ret;
 }
 
